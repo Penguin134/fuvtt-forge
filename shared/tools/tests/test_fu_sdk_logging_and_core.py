@@ -60,6 +60,11 @@ EXPECTED_OPTIONAL_MODULES = {
     "dice",
     "candidate_initiative",
     "scene_box",
+    "entity_box",
+    "avg",
+    "dnd_character_sheet",
+    "monster_compendium",
+    "stat_bubbles",
 }
 
 EXPECTED_CANDIDATES = {
@@ -80,7 +85,7 @@ class TestFuSdkM1PurePython(unittest.TestCase):
             self.assertIn(f'"{mod_id}"', text, f"Missing module {mod_id} in module_registry.gd")
         self.assertIn('"feature_module_example"', text)
         self.assertEqual(len(EXPECTED_CORE_MODULES), 9)
-        self.assertEqual(len(EXPECTED_OPTIONAL_MODULES), 21)
+        self.assertEqual(len(EXPECTED_OPTIONAL_MODULES), 26)
         self.assertEqual(len(EXPECTED_CANDIDATES), 3)
 
     def test_packager_bundles_logging_and_core_plugin_scripts(self) -> None:
@@ -664,6 +669,8 @@ func _init() -> void:
 	mr_res["core_stays_locked"] = not reg.set_module_enabled("feature_edit_mode", false) and reg.is_module_enabled("feature_edit_mode")
 	mr_res["comp_lookup_fog"] = reg.find_module_for_component("res://modules/simple_fog/comp_simple_vision.gd")
 	mr_res["comp_lookup_init"] = reg.find_module_for_component("res://scenes/candidates/initiative/components/comp_initiative.gd")
+	mr_res["comp_lookup_stat_bubble"] = reg.find_module_for_component("res://modules/stat_bubbles/comp_stat_bubble.gd")
+	mr_res["comp_lookup_monster_statblock"] = reg.find_module_for_component("res://modules/monster_compendium/comp_monster_statblock.gd")
 	mr_res["stateless_debug"] = bool(reg.get_module_entry("feature_debug_hooks").get("stateless", false))
 	mr_res["stateless_chat"] = bool(reg.get_module_entry("room_chat").get("stateless", false))
 	mr_res["stateless_music"] = bool(reg.get_module_entry("music_board").get("stateless", false))
@@ -879,6 +886,77 @@ func _init() -> void:
 		and reg.get_module_status("areas") == "enabled"
 		and reg.get_blocked_reason("areas") == ""
 		and bom_bool_ok
+	)
+
+	# G6: Runtime tests for 5 v0.0.65 modules (entity_box, avg, dnd_character_sheet, monster_compendium, stat_bubbles)
+	# + playtest_blocked policy parity (campaign_time & dnd_opportunity blocked by activation_blocked_reason in FUS)
+	var host_v065 := MockHost.new()
+	var sess_v065 = sdk.create_session(host_v065, {})
+	sess_v065.get_logger().set_emit_to_engine(false)
+	var reg_v065 = sdk.create_module_registry(sess_v065.get_logger(), sess_v065)
+	var v065_ids: Array[String] = ["entity_box", "avg", "dnd_character_sheet", "monster_compendium", "stat_bubbles"]
+	var v065_defaults_ok: bool = (
+		reg_v065.get_module_status("campaign_time") == "playtest_blocked"
+		and reg_v065.is_module_blocked("campaign_time")
+		and not reg_v065.get_blocked_reason("campaign_time").is_empty()
+		and reg_v065.get_module_status("dnd_opportunity") == "playtest_blocked"
+		and reg_v065.is_module_blocked("dnd_opportunity")
+		and not reg_v065.get_blocked_reason("dnd_opportunity").is_empty()
+		and reg_v065.find_module_for_component("res://modules/stat_bubbles/comp_stat_bubble.gd") == "stat_bubbles"
+		and reg_v065.find_module_for_component("res://modules/monster_compendium/comp_monster_statblock.gd") == "monster_compendium"
+		and reg_v065.find_module_for_component("res://modules/entity_box/comp_entity_box.gd") == ""
+		and str(reg_v065.get_module_entry("entity_box").get("floor_content_records", "")) == "boxed"
+		and str(reg_v065.get_module_entry("dnd_character_sheet").get("world_module_key", "")) == "dnd_character_sheet"
+		and str(reg_v065.get_module_entry("stat_bubbles").get("world_module_key", "")) == "stat_bubbles"
+	)
+	var v065_deps_ok: bool = true
+	var v065_preserve_ok: bool = true
+	var v065_skip_ok: bool = true
+	reg_v065.set_disabled_module_policy("preserve")
+	for mid_v065: String in v065_ids:
+		v065_defaults_ok = v065_defaults_ok and (
+			reg_v065.get_module_status(mid_v065) == "disabled"
+			and not reg_v065.is_module_blocked(mid_v065)
+			and reg_v065.get_blocked_reason(mid_v065) == ""
+			and not reg_v065.is_module_enabled(mid_v065)
+		)
+		v065_deps_ok = v065_deps_ok and reg_v065.get_missing_dependencies(mid_v065).is_empty()
+		var gp: Dictionary = reg_v065.check_and_warn(mid_v065, "import_" + mid_v065)
+		v065_preserve_ok = v065_preserve_ok and bool(gp.get("ok", false)) and not bool(gp.get("enabled", true)) and not bool(gp.get("skipped", true)) and str(gp.get("status", "")) == "disabled"
+	reg_v065.set_disabled_module_policy("skip")
+	for mid_v065_s: String in v065_ids:
+		var gs: Dictionary = reg_v065.check_and_warn(mid_v065_s, "import_" + mid_v065_s)
+		v065_skip_ok = v065_skip_ok and not bool(gs.get("ok", true)) and bool(gs.get("skipped", false)) and str(gs.get("reason", "")) == ("module_disabled:" + mid_v065_s)
+	var fm_v065 := MockFeatureManager.new([
+		{"id": "entity_box", "enabled": true},
+		{"id": "avg", "enabled": true},
+		{"id": "dnd_character_sheet", "enabled": true},
+		{"id": "monster_compendium", "enabled": true},
+		{"id": "stat_bubbles", "enabled": true},
+		{"id": "campaign_time", "enabled": false, "activation_blocked_reason": "内测版本暂时无法使用。"},
+		{"id": "dnd_opportunity", "enabled": false, "activation_blocked_reason": "内测版本暂时无法使用。"},
+	])
+	var probe_v065_ok: bool = reg_v065.probe_feature_manager(fm_v065)
+	var warns_before_enabled: int = host_v065.warnings.size()
+	var v065_enabled_ok: bool = true
+	for mid_v065_e: String in v065_ids:
+		var ge: Dictionary = reg_v065.check_and_warn(mid_v065_e, "use_" + mid_v065_e)
+		v065_enabled_ok = v065_enabled_ok and reg_v065.is_module_enabled(mid_v065_e) and reg_v065.get_module_status(mid_v065_e) == "enabled" and bool(ge.get("ok", false)) and bool(ge.get("enabled", false)) and not bool(ge.get("skipped", true))
+	var v065_blocked_after_probe_ok: bool = (
+		host_v065.warnings.size() == warns_before_enabled
+		and reg_v065.get_module_status("campaign_time") == "playtest_blocked"
+		and reg_v065.get_module_status("dnd_opportunity") == "playtest_blocked"
+		and bool(reg_v065.check_and_warn("campaign_time", "tick").get("skipped", false))
+		and bool(reg_v065.check_and_warn("dnd_opportunity", "open").get("skipped", false))
+	)
+	mr_res["v065_runtime_ok"] = (
+		v065_defaults_ok
+		and v065_deps_ok
+		and v065_preserve_ok
+		and v065_skip_ok
+		and probe_v065_ok
+		and v065_enabled_ok
+		and v065_blocked_after_probe_ok
 	)
 	results["module_registry"] = mr_res
 
@@ -4345,8 +4423,8 @@ class TestFuSdkLoggingAndCoreHeadlessGodot(unittest.TestCase):
 
     def test_module_registry_and_warnings(self) -> None:
         r = self.results["module_registry"]
-        self.assertEqual(r["all_count"], 33)
-        self.assertEqual(r["catalog_count"], 30)
+        self.assertEqual(r["all_count"], 38)
+        self.assertEqual(r["catalog_count"], 35)
         self.assertTrue(r["simple_fog_enabled"])
         self.assertTrue(r["drawing_enabled"])
         self.assertTrue(r["portal_disabled"])
@@ -4362,6 +4440,8 @@ class TestFuSdkLoggingAndCoreHeadlessGodot(unittest.TestCase):
         self.assertTrue(r["core_stays_locked"])
         self.assertEqual(r["comp_lookup_fog"], "simple_fog")
         self.assertEqual(r["comp_lookup_init"], "candidate_initiative")
+        self.assertEqual(r["comp_lookup_stat_bubble"], "stat_bubbles")
+        self.assertEqual(r["comp_lookup_monster_statblock"], "monster_compendium")
         self.assertTrue(r["stateless_debug"])
         self.assertTrue(r["stateless_chat"])
         self.assertTrue(r["stateless_music"])
@@ -4402,6 +4482,10 @@ class TestFuSdkLoggingAndCoreHeadlessGodot(unittest.TestCase):
         self.assertTrue(r["cand_stays_uncatalogued"])
         self.assertTrue(r["json_null_booleans_and_dup_ok"])
         self.assertTrue(r["probe_dup_and_weird_reason_ok"])
+
+    def test_module_registry_v065_runtime_and_catalog_parity(self) -> None:
+        r = self.results["module_registry"]
+        self.assertTrue(r["v065_runtime_ok"])
 
     def test_parked_and_manual_components(self) -> None:
         r = self.results["parked_manual"]

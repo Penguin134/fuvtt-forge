@@ -341,6 +341,7 @@ class Tier5MockHost extends RefCounted:
 	var cancel_after_finish_geom: bool = false
 	var evil_archive: bool = false
 	var _geom_done: bool = false
+	var pad_entity_bytes: int = 0
 	func cancelled() -> bool:
 		return cancel_flag or (cancel_after_finish_geom and _geom_done)
 	func report(_t: String) -> void: pass
@@ -359,6 +360,9 @@ class Tier5MockHost extends RefCounted:
 		var entity_uid := ("fus.layer.default.v1:" + floor_uid).sha256_text().left(32)
 		var map_uid := ("fus.layer.map:" + floor_uid).sha256_text().left(32)
 		var obstacle_uid := ("fus.layer.obstacle:" + floor_uid).sha256_text().left(32)
+		var init_ents: Array = []
+		if pad_entity_bytes > 0:
+			init_ents.append({"id": "pad_ent_0", "components": [], "pad": "x".repeat(pad_entity_bytes)})
 		return {
 			"ok": true,
 			"data": {
@@ -376,7 +380,7 @@ class Tier5MockHost extends RefCounted:
 					}]},
 					"active_floor_uid": floor_uid,
 				},
-				"entity_state": {"version": 3, "entities": []}, "members": [], "modules": {"version": 2, "entries": {}},
+				"entity_state": {"version": 3, "entities": init_ents}, "members": [], "modules": {"version": 2, "entries": {}},
 			},
 		}
 
@@ -514,6 +518,7 @@ func _initialize() -> void:
 	var leveldb_scr := load(str(cfg["src_dir"]) + "/fvtt_leveldb.gd") as Script
 	var mapper_scr := load(str(cfg["src_dir"]) + "/fuvtt_mapper.gd") as Script
 	var assets_scr := load(str(cfg["src_dir"]) + "/fuvtt_assets.gd") as Script
+	var sheet_scr := load(str(cfg["src_dir"]) + "/fvtt_dnd_sheet_builder.gd") as Script
 
 	var entry: RefCounted = entry_scr.new()
 	var src: RefCounted = src_scr.new()
@@ -529,7 +534,7 @@ func _initialize() -> void:
 		"resolve_adv": {}, "img_bad_adv": {}, "webp_tail_parity": {}, "integ_t5": {},
 		"bgdia_sweep": {"total": 0, "ok": 0, "fails": []},
 		"preval_t5": {}, "r17_grid": {}, "r17_src": {}, "r17_ldb": {}, "r17_norm": {},
-		"vp8l_const": {}, "actor_dup_cases": {},
+		"vp8l_const": {}, "actor_dup_cases": {}, "r1r2r3_adv": {},
 	}
 
 	# A. Entry cases (Challenger 1 + block/v10 fallback + skip_missing=true ZIP CRC)
@@ -1429,6 +1434,321 @@ func _initialize() -> void:
 		"ok": nr_i64.get("ok", false),
 		"str_mod": i64_str_mod,
 		"dex_mod": i64_dex_mod,
+	}
+
+	# S. Phase 2 (M3.5) Tier 5 R1/R2/R3 Adversarial Checks
+	var sb_inst: RefCounted = sheet_scr.new()
+	var adp_inst = sdk_scr.new().create_adapter()
+	var r123_sb := {}
+
+	# S1: sheet_builder roundi overflow, non-string keys, compaction, 64-card cap, monster statblock
+	var act_a := {"id": "act_a", "name": "ExtremeA", "actor_type": "character", "cr_or_level": "1e30", "speed": {"walk": "1e30"}, "hp_max": 12, "hp_value": 12}
+	var act_b := {"id": "act_b", "name": "ExtremeB", "actor_type": "character", "cr_or_level": "1e18", "speed": {"walk": "1e18", "burrow": 1e18}, "senses": {"darkvision": "1e30"}, "hp_max": 12, "hp_value": 12}
+	var act_c := {"id": "act_c", "name": "NanInfC", "actor_type": "character", "cr_or_level": "nan", "abilities": {"str": {"value": INF}, "dex": {"value": NAN}}, "hp_max": 10, "hp_value": 10}
+	var act_d := {
+		"id": "act_d", "name": "NonStrD", "actor_type": "character",
+		"abilities": {99: {"value": 18}, "str": {"value": 16}},
+		"skills": {123: {"value": 1}, "ath": {"value": 1}},
+		"spell_slots": {1: 4, "2": {"current": 2, "max": 3}},
+		"hp_max": 15, "hp_value": 15,
+	}
+	var langs_500: Array = []
+	var res_500: Array = []
+	for li: int in range(500):
+		langs_500.append("Lang_%d_%s" % [li, "L".repeat(24)])
+		res_500.append("Res_%d_%s" % [li, "R".repeat(24)])
+	var items_e: Array = []
+	for ci: int in range(200):
+		items_e.append({"type": "class", "name": "Class_%d_%s" % [ci, "C".repeat(16)], "levels": 1, "hit_dice": "d8"})
+		items_e.append({"type": "weapon", "name": "Weapon_%d_%s" % [ci, "W".repeat(20)], "description": "D".repeat(120), "damage_parts": [["1d8", "slashing"]]})
+		items_e.append({"type": "feat", "type_value": "feat", "name": "Feat_%d_%s" % [ci, "F".repeat(20)], "description": "E".repeat(120)})
+	for ri: int in range(400):
+		items_e.append({"type": "feat", "type_value": "", "name": "Res_%d_%s" % [ri, "X".repeat(16)], "uses": {"value": 1, "max": 2, "per": "lr"}})
+	var act_e := {
+		"id": "act_e", "name": "CompactE", "actor_type": "character", "cr_or_level": 5,
+		"traits": {"languages": langs_500, "dr": res_500},
+		"items": items_e, "hp_max": 40, "hp_value": 40,
+	}
+	var h_sb_s1 := Tier5MockHost.new()
+	var sess_sb_s1 = sdk_scr.new().create_session(h_sb_s1, {})
+	var keys_abcde: Array[String] = ["act_a", "act_b", "act_c", "act_d", "act_e"]
+	var st_abcde: Dictionary = sb_inst.build_character_sheet_module_state([act_a, act_b, act_c, act_d, act_e], keys_abcde, {}, {}, "w_s1", sess_sb_s1)
+	var cards_abcde: Dictionary = st_abcde.get("cards", {})
+	var card_by_name := {}
+	var nonstr_all_str_keys := true
+	for cid_s1: String in cards_abcde:
+		var cdict: Dictionary = cards_abcde[cid_s1]
+		var cname: String = str(cdict.get("identity", {}).get("character_name", ""))
+		card_by_name[cname] = cdict
+		for top_k: Variant in cdict.keys():
+			if typeof(top_k) != TYPE_STRING:
+				nonstr_all_str_keys = false
+	var st_d_only: Dictionary = sb_inst.build_character_sheet_module_state([act_d], ["act_d"] as Array[String], {}, {}, "w_s1", sess_sb_s1)
+	r123_sb["is_data_d"] = adp_inst.is_valid_state_data(st_d_only, 3)
+	r123_sb["is_data_all"] = adp_inst.is_valid_state_data(st_abcde, 3)
+	r123_sb["nonstr_all_str_keys"] = nonstr_all_str_keys
+	r123_sb["card_a"] = card_by_name.get("ExtremeA", {})
+	r123_sb["card_b"] = card_by_name.get("ExtremeB", {})
+	r123_sb["card_c"] = card_by_name.get("NanInfC", {})
+	r123_sb["card_d_slots"] = card_by_name.get("NonStrD", {}).get("spellcasting", {}).get("spell_slots", {})
+	r123_sb["card_e_bytes"] = var_to_bytes(card_by_name.get("CompactE", {})).size()
+
+	# 70 PCs tie-breaking
+	var pcs_70: Array = []
+	var keys_70: Array[String] = []
+	var uid_map_70 := {}
+	for p70: int in range(70):
+		var pid70 := "pc70_%02d" % p70
+		pcs_70.append({"id": pid70, "name": "PC_%02d" % p70, "actor_type": "character", "cr_or_level": 5, "hp_max": 20, "hp_value": 20})
+		keys_70.append(pid70)
+		if (p70 % 2) == 1:
+			uid_map_70[pid70] = ("uid:%02d" % p70).sha256_text().left(32)
+	var h_cap70 := Tier5MockHost.new()
+	var sess_cap70 = sdk_scr.new().create_session(h_cap70, {})
+	var st_70: Dictionary = sb_inst.build_character_sheet_module_state(pcs_70, keys_70, uid_map_70, {}, "w_70", sess_cap70)
+	var cards_70: Dictionary = st_70.get("cards", {})
+	var placed_kept_70: int = 0
+	for cid70: String in cards_70:
+		if not str((cards_70[cid70] as Dictionary).get("entity_uid", "")).is_empty():
+			placed_kept_70 += 1
+	r123_sb["cap70_total"] = cards_70.size()
+	r123_sb["cap70_placed_kept"] = placed_kept_70
+	r123_sb["cap70_warnings"] = h_cap70.warnings
+
+	# Monster statblock extremes
+	var mon_items: Array = [{"type": "weapon", "name": "Claw", "action_type": "mwak", "damage_parts": [[], ["1d6"], ["2d4", "fire"]]}]
+	for mi: int in range(40):
+		mon_items.append({"type": "feat", "name": "Bonus_%d" % mi, "activation_type": "bonus", "action_type": "mwak"})
+		mon_items.append({"type": "feat", "name": "React_%d" % mi, "activation_type": "reaction", "action_type": "mwak"})
+		mon_items.append({"type": "feat", "name": "Leg_%d" % mi, "activation_type": "legendary", "action_type": "mwak"})
+	var mon_ext := {
+		"id": "m_ext", "name": "ExtremeMonster", "actor_type": "npc",
+		"cr_or_level": "1e30", "ac": 0, "hp_max": 0, "hp_value": 0, "abilities": "bad",
+		"speed": {"walk": "1e30", "fly": "1e18"}, "senses": {"darkvision": "1e30"},
+		"items": mon_items,
+	}
+	var sb_mon: Dictionary = sb_inst.build_monster_statblock(mon_ext, {}, "", "w_s1")
+	r123_sb["monster_statblock"] = sb_mon
+	out["r1r2r3_adv"]["sheet_builder"] = r123_sb
+
+	# S2: mapper 30 MiB budget eviction (partial + full omission), vision clamp, dangling token, zero-HP placed PC
+	var pc_25: Array = []
+	var story_blob := "S".repeat(2400)
+	for i25: int in range(25):
+		var is_zero := (i25 == 0)
+		pc_25.append({
+			"id": "p_%d" % i25, "name": "Hero_%d" % i25, "actor_type": "character",
+			"sub_type": "", "folder_name": "", "img_ref": "", "token_img_ref": "",
+			"token_width": 1.0, "token_height": 1.0, "token_scale": 1.0,
+			"disposition": 1, "actor_link": true,
+			"ac": 14, "hp_value": 0 if is_zero else 25, "hp_max": 0 if is_zero else 25,
+			"hp_temp": 0, "hp_formula": "", "has_hp": not is_zero, "cr_or_level": 5,
+			"abilities": {}, "skills": {}, "currency": {}, "traits": {},
+			"details_ext": {"personality": "P".repeat(800), "appearance": "A".repeat(800), "ideals": "I".repeat(800), "bonds": "B".repeat(800), "flaws": "F".repeat(800)},
+			"spell_slots": {}, "items": [], "speed": {"walk": 30}, "senses": {}, "biography": story_blob, "raw_summary": "",
+		})
+	var s2_scene := {
+		"id": "sc_s2", "name": "S2", "width": 1000.0, "height": 1000.0, "padding": 0.0,
+		"shift_x": 0.0, "shift_y": 0.0, "scene_x": 0.0, "scene_y": 0.0,
+		"grid_size": 100.0, "grid_type": 1, "grid_distance": 5.0, "grid_units": "ft",
+		"background_ref": "", "foreground_ref": "", "hidden": false, "active": true,
+		"tiles": [], "walls": [], "lights": [],
+		"tokens": [
+			{"id": "t_vis30", "name": "Vis30", "actor_id": "", "actor_type": "npc", "actor_missing": true, "img_ref": "", "x": 100.0, "y": 100.0, "width": 1.0, "height": 1.0, "scale": 1.0, "rotation": 0.0, "hidden": false, "disposition": 0, "actor_link": false, "sight_enabled": true, "sight_range": "1e30", "sight_angle": 360.0, "hp_value": 0, "hp_max": 0, "hp_temp": 0, "ac": 10, "has_hp": false},
+			{"id": "t_visinf", "name": "VisInf", "actor_id": "", "actor_type": "npc", "actor_missing": true, "img_ref": "", "x": 200.0, "y": 100.0, "width": 1.0, "height": 1.0, "scale": 1.0, "rotation": 0.0, "hidden": false, "disposition": 0, "actor_link": false, "sight_enabled": true, "sight_range": INF, "sight_angle": 360.0, "hp_value": 0, "hp_max": 0, "hp_temp": 0, "ac": 10, "has_hp": false},
+			{"id": "t_dang", "name": "Dangling", "actor_id": "missing_aid", "actor_type": "npc", "actor_missing": true, "img_ref": "", "x": 300.0, "y": 100.0, "width": 1.0, "height": 1.0, "scale": 1.0, "rotation": 0.0, "hidden": false, "disposition": -1, "actor_link": false, "sight_enabled": false, "sight_range": 0.0, "sight_angle": 360.0, "hp_value": 20, "hp_max": 20, "hp_temp": 0, "ac": 12, "has_hp": true},
+			{"id": "t_pc0", "name": "Hero_0", "actor_id": "p_0", "actor_type": "character", "actor_missing": false, "img_ref": "", "x": 400.0, "y": 100.0, "width": 1.0, "height": 1.0, "scale": 1.0, "rotation": 0.0, "hidden": false, "disposition": 1, "actor_link": true, "sight_enabled": false, "sight_range": 0.0, "sight_angle": 360.0, "hp_value": 0, "hp_max": 0, "hp_temp": 0, "ac": 14, "has_hp": false},
+		],
+	}
+	var s2_model := {
+		"world_meta": {"id": "w_s2", "title": "W_S2", "core_version": "12", "system": "dnd5e", "system_version": "3", "source_kind": "dir", "manifest_kind": "world"},
+		"scenes": [s2_scene], "actors": pc_25, "assets": {}, "source_records": 30,
+	}
+	# Run 2a: no padding (to check zero-HP PC card eid & hp.max==1) + vision clamp + dangling token
+	var h_s2a := Tier5MockHost.new()
+	var s_s2a = sdk_scr.new().create_session(h_s2a, {"register_entity_library": false})
+	var b_s2a = sdk_scr.new().create_world_builder(null, 150.0)
+	var m_s2a: RefCounted = mapper_scr.new()
+	m_s2a.set_sheet_builder(sb_inst)
+	var r_s2a: Dictionary = m_s2a.map_to_world(s2_model, b_s2a, assets_scr.new(), null, h_s2a, s_s2a, {"register_entity_library": false})
+	var w_s2a: Dictionary = b_s2a.get_world()
+	var tok_info_s2a := {}
+	for ent_s2: Dictionary in w_s2a.get("entity_state", {}).get("entities", []):
+		var nm_s2: String = str(ent_s2.get("display_name", ent_s2.get("name", "")))
+		var c_map_s2 := {}
+		var c_scripts_s2: Array = []
+		for comp_s2: Variant in ent_s2.get("components", []):
+			if comp_s2 is Dictionary:
+				var sp_s2: String = str((comp_s2 as Dictionary).get("script", ""))
+				c_scripts_s2.append(sp_s2)
+				c_map_s2[sp_s2] = (comp_s2 as Dictionary).get("state", {})
+		tok_info_s2a[nm_s2] = {"id": str(ent_s2.get("id", "")), "scripts": c_scripts_s2, "states": c_map_s2}
+	var cards_s2a: Dictionary = w_s2a.get("modules", {}).get("entries", {}).get("dnd_character_sheet", {}).get("state", {}).get("cards", {})
+	var pc0_card_s2a := {}
+	for c_id_2a: String in cards_s2a:
+		var c_2a: Dictionary = cards_s2a[c_id_2a]
+		if str(c_2a.get("identity", {}).get("character_name", "")) == "Hero_0":
+			pc0_card_s2a = c_2a
+	# Run 2b: partial eviction (~29.90 MiB base entity + 25 cards)
+	var h_s2b := Tier5MockHost.new()
+	h_s2b.pad_entity_bytes = 30 * 1024 * 1024 - 160000
+	var s_s2b = sdk_scr.new().create_session(h_s2b, {"register_entity_library": false})
+	var b_s2b = sdk_scr.new().create_world_builder(null, 150.0)
+	var m_s2b: RefCounted = mapper_scr.new()
+	m_s2b.set_sheet_builder(sb_inst)
+	var r_s2b: Dictionary = m_s2b.map_to_world(s2_model, b_s2b, assets_scr.new(), null, h_s2b, s_s2b, {"register_entity_library": false})
+	var w_s2b: Dictionary = b_s2b.get_world()
+	var cards_s2b: Dictionary = w_s2b.get("modules", {}).get("entries", {}).get("dnd_character_sheet", {}).get("state", {}).get("cards", {})
+	# Run 2c: full omission (~29.985 MiB base entity + 4 tokens < 30 MiB, but even 1 card pushes > 30 MiB)
+	var h_s2c := Tier5MockHost.new()
+	h_s2c.pad_entity_bytes = 30 * 1024 * 1024 - 16384
+	var s_s2c = sdk_scr.new().create_session(h_s2c, {"register_entity_library": false})
+	var b_s2c = sdk_scr.new().create_world_builder(null, 150.0)
+	var m_s2c: RefCounted = mapper_scr.new()
+	m_s2c.set_sheet_builder(sb_inst)
+	var r_s2c: Dictionary = m_s2c.map_to_world(s2_model, b_s2c, assets_scr.new(), null, h_s2c, s_s2c, {"register_entity_library": false})
+	var w_s2c: Dictionary = b_s2c.get_world()
+	out["r1r2r3_adv"]["mapper"] = {
+		"ok_a": r_s2a.get("ok", false),
+		"tok_info": tok_info_s2a,
+		"pc0_card_eid": pc0_card_s2a.get("entity_uid", ""),
+		"pc0_card_hp": pc0_card_s2a.get("combat", {}).get("hp", {}),
+		"ok_b": r_s2b.get("ok", false),
+		"cards_b_count": cards_s2b.size(),
+		"world_b_bytes": var_to_bytes(w_s2b).size(),
+		"ok_c": r_s2c.get("ok", false),
+		"has_sheet_c": w_s2c.get("modules", {}).get("entries", {}).has("dnd_character_sheet"),
+		"world_c_bytes": var_to_bytes(w_s2c).size(),
+		"warnings_c": h_s2c.warnings,
+	}
+
+	# S3: module.json manifests, packs/, corrupt Adventure LevelDB, asset ref edge cases, _normalize_pack_path, _sanitize_options
+	var r123_cfg: Dictionary = cfg.get("r1r2r3_cfg", {})
+	var s3_res := {}
+	for mcase: Dictionary in r123_cfg.get("manifest_cases", []):
+		var s3_id: String = str(mcase["id"])
+		var s3_path: String = str(mcase["path"])
+		var h_s3_i := Tier5MockHost.new()
+		h_s3_i.file = s3_path
+		var ins_s3: Dictionary = entry.inspect_import(s3_path, {"download_remote_assets": false}, h_s3_i)
+		var h_s3_p := Tier5MockHost.new()
+		h_s3_p.file = s3_path
+		var prep_s3: Dictionary = entry.prepare_import(s3_path, {"download_remote_assets": false, "register_entity_library": false}, h_s3_p)
+		var src_s3: RefCounted = src_scr.new()
+		var open_s3: Dictionary = src_s3.open(s3_path)
+		var meta_s3 := {}
+		if bool(open_s3.get("ok", false)):
+			meta_s3 = src_s3.extract_manifest_meta(open_s3.get("world_json", {}), str(open_s3.get("manifest_kind", "world")))
+		src_s3.close()
+		s3_res[s3_id] = {
+			"open_ok": open_s3.get("ok", false),
+			"open_reason": open_s3.get("reason", ""),
+			"manifest_kind": open_s3.get("manifest_kind", ""),
+			"meta": meta_s3,
+			"ins_ok": ins_s3.get("ok", false),
+			"ins_reason": ins_s3.get("reason", ""),
+			"ins_name": ins_s3.get("name", ""),
+			"ins_warnings": h_s3_i.warnings,
+			"prep_ok": prep_s3.get("ok", false),
+			"prep_reason": prep_s3.get("reason", ""),
+			"prep_warnings": h_s3_p.warnings,
+		}
+	var src_rm: RefCounted = src_scr.new()
+	var open_rm: Dictionary = src_rm.open(str(r123_cfg.get("root_mismatch_zip", "")))
+	var rm_refs := {}
+	if bool(open_rm.get("ok", false)):
+		for r_vec: String in r123_cfg.get("mod_asset_refs", []):
+			rm_refs[r_vec] = src_rm.resolve_asset_ref(r_vec, "real-mod-id")
+	src_rm.close()
+	s3_res["root_mismatch_refs"] = rm_refs
+	s3_res["norm_pack_paths"] = {
+		"dotdot": entry._normalize_pack_path("../secret"),
+		"mid_dotdot": entry._normalize_pack_path("packs/../../x"),
+		"dot_slash": entry._normalize_pack_path("./packs/adv.db"),
+		"backslash": entry._normalize_pack_path("packs\\adv"),
+	}
+	s3_res["sanitized_opts"] = entry._sanitize_options({
+		"proxy": {"bad": 1}, "import_scenes": [], "import_characters": "0",
+		"import_monsters": INF, "include_hidden": "true", "skip_missing_assets": NAN,
+		"download_remote_assets": "yes", "register_entity_library": 0,
+	})
+	out["r1r2r3_adv"]["manifest_packs_refs"] = s3_res
+
+	# S4: PF2e normalizer (uppercase PF2E, delta AC=-5, delta=["bad"], loot HP delta, hazard hp.value=null, proximity/window/sight walls, secret door) + coc7
+	var pf_cols := {
+		"scenes": {
+			"ok": true,
+			"docs": [{
+				"_id": "sc_pf", "name": "PFScene", "width": 1000, "height": 1000,
+				"grid": {"size": 100, "type": 1, "distance": 5, "units": "ft"},
+				"walls": [
+					{"_id": "w_prox", "c": [0, 0, 100, 0], "door": 0, "sight": 30, "light": 30, "move": 20},
+					{"_id": "w_win", "c": [0, 100, 100, 100], "door": 0, "sight": 0, "move": 20},
+					{"_id": "w_sight", "c": [0, 200, 100, 200], "door": 0, "sight": 20, "move": 0},
+					{"_id": "w_sec", "c": [0, 300, 100, 300], "door": 2, "ds": 0, "sight": 20, "move": 20},
+				],
+				"tokens": [
+					{"_id": "tok_ac_neg", "name": "NegAC", "actorId": "act_pf_npc", "actorLink": false, "x": 100, "y": 100, "delta": {"system": {"attributes": {"ac": {"value": -5}}}}},
+					{"_id": "tok_bad_delta", "name": "BadDelta", "actorId": "act_pf_npc", "actorLink": false, "x": 200, "y": 100, "delta": ["bad"]},
+					{"_id": "tok_loot_hp", "name": "LootHP", "actorId": "act_pf_loot", "actorLink": false, "x": 300, "y": 100, "delta": {"system": {"attributes": {"hp": {"value": 50, "max": 50}}}}},
+				],
+			}],
+			"sublevels": {},
+		},
+		"actors": {
+			"ok": true,
+			"docs": [
+				{"_id": "act_pf_npc", "name": "PFGuard", "type": "npc", "system": {"attributes": {"hp": {"value": 20, "max": 20}, "ac": {"value": 15}}}},
+				{"_id": "act_pf_loot", "name": "PFChest", "type": "loot", "system": {"attributes": {"hp": {"value": 30, "max": 30}}}},
+				{"_id": "act_pf_haz", "name": "PFTrap", "type": "hazard", "system": {"attributes": {"hp": {"value": null, "max": 10}}}},
+			],
+			"sublevels": {},
+		},
+	}
+	var nr_pf: Dictionary = norm.normalize({"id": "pf_e", "title": "PFUp", "system": "PF2E", "coreVersion": "13"}, pf_cols, null, {"include_hidden": false}, null)
+	var nr_coc: Dictionary = norm.normalize(
+		{"id": "coc_w", "title": "CoC7", "system": "coc7", "coreVersion": "12"},
+		{
+			"scenes": {"ok": true, "docs": [{"_id": "s_coc", "name": "Arkham", "width": 800, "height": 800, "grid": 100}], "sublevels": {}},
+			"actors": {"ok": true, "docs": [{"_id": "a_coc", "name": "Investigator", "type": "character", "system": {"attribs": {"hp": {"value": 11, "max": 11}}}}], "sublevels": {}},
+		},
+		null, {}, null
+	)
+	out["r1r2r3_adv"]["pf2e_unknown"] = {
+		"pf_ok": nr_pf.get("ok", false),
+		"pf_system": nr_pf.get("model", {}).get("world_meta", {}).get("system", ""),
+		"pf_counts": nr_pf.get("model", {}).get("inspect_counts", {}),
+		"pf_scenes": nr_pf.get("model", {}).get("scenes", []),
+		"pf_actors": nr_pf.get("model", {}).get("actors", []),
+		"coc_ok": nr_coc.get("ok", false),
+		"coc_system": nr_coc.get("model", {}).get("world_meta", {}).get("system", ""),
+		"coc_actors_count": (nr_coc.get("model", {}).get("actors", []) as Array).size(),
+	}
+
+	# S5: WebP PSAI/EXIF/XMP/ICCP chunk ordering & truncation (zero Godot ERRORs)
+	var s5_vecs: Dictionary = r123_cfg.get("webp_psai_vectors", {})
+	var s5_bytes := {}
+	var s5_assets := {}
+	var s5_inspect := {}
+	for wk5: String in s5_vecs:
+		var wb5: PackedByteArray = Marshalls.base64_to_raw(str(s5_vecs[wk5]))
+		s5_bytes[wk5] = wb5
+		s5_assets[wk5] = {"kind": "local", "resolved_path_or_url": wk5, "ext": "webp", "exists": true}
+		s5_inspect[wk5] = ah_bmp._inspect_webp_bytes(wb5)
+	var h_s5 := Tier5MockHost.new()
+	h_s5.destination = run_dir.path_join("s5_dest/sessions/s_44444444444444444444444444444444")
+	var sess_s5 = sdk_scr.new().create_session(h_s5, {"skip_missing_assets": true})
+	var src_s5 := _MockPrevalSource.new(s5_bytes)
+	var ah_s5: RefCounted = assets_scr.new()
+	var s5_keys: Array = s5_vecs.keys()
+	ah_s5.prevalidate_local_refs(s5_keys, s5_assets, src_s5, sess_s5)
+	var s5_resolve := {}
+	for wk5_r: String in s5_keys:
+		s5_resolve[wk5_r] = ah_s5.resolve_sprite_ref(wk5_r, s5_assets[wk5_r], src_s5, h_s5, sess_s5, {"skip_missing_assets": true})
+	out["r1r2r3_adv"]["webp_psai"] = {
+		"inspect": s5_inspect,
+		"resolve": s5_resolve,
+		"warnings": h_s5.warnings,
 	}
 
 	var fo := FileAccess.open(out_path, FileAccess.WRITE)
@@ -3211,6 +3531,126 @@ class TestFvttTier5Adversarial(unittest.TestCase):
                 {"id": "ldb_dup_id", "path": str(d_ldb_dup / "world.json"), "opts": {"import_scenes": False, "skip_missing_assets": False}},
             ]
 
+            # Phase 2 (M3.5) Tier 5 R1/R2/R3 Adversarial Fixtures
+            r123_dir = fdir / "r1r2r3"
+            r123_dir.mkdir(parents=True, exist_ok=True)
+            adv_scene_ok = make_v9_scene("adv_s1", "AdvScene")
+            adv_actor_ok = make_v9_actor("adv_a1", "AdvActor")
+            adv_doc_ok = {"_id": "adv001", "name": "AdvDoc", "scenes": [adv_scene_ok], "actors": [adv_actor_ok]}
+
+            # 1) ambig_depth0_dir & ambig_depth0_zip (both world.json and module.json at depth 0)
+            d_ambig0 = r123_dir / "ambig_depth0_dir"
+            build_v9_world(d_ambig0, world_json=make_v9_world_json(name="amb0", title="AmbigWorld"), scenes=[adv_scene_ok], actors=[adv_actor_ok])
+            write_json_file(d_ambig0 / "module.json", {"id": "amb0-mod", "title": "AmbigMod", "compatibility": {"verified": "13"}})
+            z_ambig0 = r123_dir / "ambig_depth0.zip"
+            _build_raw_zip(z_ambig0, [
+                {"name_bytes": b"world.json", "payload": (d_ambig0 / "world.json").read_bytes()},
+                {"name_bytes": b"module.json", "payload": (d_ambig0 / "module.json").read_bytes()},
+                {"name_bytes": b"data/scenes.db", "payload": (d_ambig0 / "data" / "scenes.db").read_bytes()},
+                {"name_bytes": b"data/actors.db", "payload": (d_ambig0 / "data" / "actors.db").read_bytes()},
+            ])
+
+            # 2) multi_depth1_mod_zip
+            z_multi_d1 = r123_dir / "multi_depth1_mod.zip"
+            _build_raw_zip(z_multi_d1, [
+                {"name_bytes": b"mod_a/module.json", "payload": json.dumps({"id": "mod-a", "title": "A", "compatibility": {"verified": "13"}}).encode("utf-8")},
+                {"name_bytes": b"mod_b/module.json", "payload": json.dumps({"id": "mod-b", "title": "B", "compatibility": {"verified": "13"}}).encode("utf-8")},
+            ])
+
+            # 3) mod_no_id, mod_no_marker, mod_version_13
+            d_mod_noid = r123_dir / "mod_no_id"
+            d_mod_noid.mkdir(parents=True, exist_ok=True)
+            write_json_file(d_mod_noid / "module.json", {"title": "NoId", "compatibility": {"verified": "13"}})
+
+            d_mod_nomk = r123_dir / "mod_no_marker"
+            d_mod_nomk.mkdir(parents=True, exist_ok=True)
+            write_json_file(d_mod_nomk / "module.json", {"id": "no-marker"})
+
+            d_mod_v13 = r123_dir / "mod_version_13"
+            (d_mod_v13 / "packs").mkdir(parents=True, exist_ok=True)
+            write_json_file(d_mod_v13 / "module.json", {
+                "id": "v13-mod", "title": "V13Mod", "version": "13.0.0",
+                "compatibility": {"verified": "13"},
+                "relationships": {"systems": [{"id": "pf2e"}]},
+                "packs": [{"name": "adv", "path": "packs/adv.db", "type": "Adventure"}],
+            })
+            (d_mod_v13 / "packs" / "adv.db").write_text(json.dumps(adv_doc_ok) + "\n", encoding="utf-8")
+
+            # 4) mod_no_packs_key
+            d_mod_nopacks = r123_dir / "mod_no_packs_key"
+            (d_mod_nopacks / "packs").mkdir(parents=True, exist_ok=True)
+            write_json_file(d_mod_nopacks / "module.json", {
+                "id": "no-packs-key", "title": "No Packs Key", "compatibility": {"verified": "13"},
+                "relationships": {"systems": [{"id": "pf2e"}]},
+            })
+            (d_mod_nopacks / "packs" / "adv.db").write_text(json.dumps(adv_doc_ok) + "\n", encoding="utf-8")
+
+            # 5) mod_corrupt_adv (LevelDB WAL with !adventures!adv001 -> {BAD_JSON_HERE)
+            d_corrupt_adv = r123_dir / "mod_corrupt_adv"
+            (d_corrupt_adv / "packs" / "adventures").mkdir(parents=True, exist_ok=True)
+            write_json_file(d_corrupt_adv / "module.json", {
+                "id": "corrupt-adv", "title": "CorruptAdv", "compatibility": {"verified": "13"},
+                "packs": [{"name": "adventures", "path": "packs/adventures", "type": "Adventure"}],
+            })
+            bad_adv_wal = build_wal_bytes([encode_write_batch(1, [("put", b"!adventures!adv001", b"{BAD_JSON_HERE")])])
+            (d_corrupt_adv / "packs" / "adventures" / "000001.log").write_bytes(bad_adv_wal)
+
+            # 6) mod_root_mismatch_zip
+            z_root_mm = r123_dir / "mod_root_mismatch.zip"
+            _build_raw_zip(z_root_mm, [
+                {"name_bytes": b"github-branch-main/module.json", "payload": json.dumps({"id": "real-mod-id", "title": "RealMod", "compatibility": {"verified": "13"}}).encode("utf-8")},
+                {"name_bytes": b"github-branch-main/assets/sub/pic2.png", "payload": png},
+                {"name_bytes": b"github-branch-main/assets/pic space.png", "payload": png},
+            ])
+
+            # 7) WebP PSAI/EXIF/XMP/ICCP chunk ordering & truncation
+            def _mk_chunk(tag: bytes, data: bytes) -> bytes:
+                pad = b"\x00" if (len(data) & 1) else b""
+                return tag + struct.pack("<I", len(data)) + data + pad
+
+            def _mk_riff(chunks_bytes: bytes) -> bytes:
+                return b"RIFF" + struct.pack("<I", 4 + len(chunks_bytes)) + b"WEBP" + chunks_bytes
+
+            vp8l_chunk_4x4 = _mk_chunk(b"VP8L", vp8l_4x4_bits)
+            psai_odd = _mk_chunk(b"PSAI", b"12345")
+            exif_chunk = _mk_chunk(b"EXIF", b"Exif\x00\x00")
+            xmp_chunk = _mk_chunk(b"XMP ", b"<x:xmpmeta/>")
+            iccp_chunk = _mk_chunk(b"ICCP", b"\x00\x00\x00\x00")
+            psai_trunc = _mk_riff(vp8l_chunk_4x4 + b"PSAI" + struct.pack("<I", 100) + b"12345")
+
+            r1r2r3_cfg = {
+                "manifest_cases": [
+                    {"id": "ambig_depth0_dir", "path": str(d_ambig0 / "world.json")},
+                    {"id": "ambig_depth0_zip", "path": str(z_ambig0)},
+                    {"id": "multi_depth1_mod_zip", "path": str(z_multi_d1)},
+                    {"id": "mod_no_id", "path": str(d_mod_noid / "module.json")},
+                    {"id": "mod_no_marker", "path": str(d_mod_nomk / "module.json")},
+                    {"id": "mod_version_13", "path": str(d_mod_v13 / "module.json")},
+                    {"id": "mod_no_packs_key", "path": str(d_mod_nopacks / "module.json")},
+                    {"id": "mod_corrupt_adv", "path": str(d_corrupt_adv / "module.json")},
+                ],
+                "root_mismatch_zip": str(z_root_mm),
+                "mod_asset_refs": [
+                    "MODULES/real-mod-id/assets/sub/pic2.png",
+                    "modules/real-mod-id/assets/pic%20space.png?v=1#frag",
+                    "modules/real-mod-id/assets/pic%2520space.png",
+                    "modules/real-mod-id/assets/%3Abad.png",
+                    "modules/real-mod-id/assets/%00bad.png",
+                    "modules/real-mod-id/../secret.png",
+                    "modules/real-mod-id/",
+                    "modules/github-branch-main/assets/sub/pic2.png",
+                ],
+                "webp_psai_vectors": {
+                    "psai_after_vp8l.webp": base64.b64encode(_mk_riff(vp8l_chunk_4x4 + psai_odd)).decode("ascii"),
+                    "psai_before_vp8l.webp": base64.b64encode(_mk_riff(psai_odd + vp8l_chunk_4x4)).decode("ascii"),
+                    "exif_before_vp8l.webp": base64.b64encode(_mk_riff(exif_chunk + vp8l_chunk_4x4)).decode("ascii"),
+                    "xmp_before_vp8l.webp": base64.b64encode(_mk_riff(xmp_chunk + vp8l_chunk_4x4)).decode("ascii"),
+                    "iccp_no_vp8x.webp": base64.b64encode(_mk_riff(iccp_chunk + vp8l_chunk_4x4)).decode("ascii"),
+                    "iccp_after_vp8l.webp": base64.b64encode(_mk_riff(_mk_chunk(b"VP8X", b"\x20\x00\x00\x00" + struct.pack("<I", 3)[:3] + struct.pack("<I", 3)[:3]) + vp8l_chunk_4x4 + iccp_chunk)).decode("ascii"),
+                    "psai_truncated.webp": base64.b64encode(psai_trunc).decode("ascii"),
+                },
+            }
+
             cfg_p = cls.run_dir / "cfg.json"
             out_p = cls.run_dir / "out.json"
             write_json_file(cfg_p, {
@@ -3247,6 +3687,7 @@ class TestFvttTier5Adversarial(unittest.TestCase):
                 "r17_emb_levels_wj": str(d_emb_lvl / "world.json"),
                 "webp_noshow_asset_path": str(webp_noshow_asset_p),
                 "webp_noshow_wj": str(d_webp_noshow / "world.json"),
+                "r1r2r3_cfg": r1r2r3_cfg,
             })
             log_p = cls.run_dir / "godot.log"
             proc = subprocess.run(
@@ -4085,6 +4526,222 @@ class TestFvttTier5Adversarial(unittest.TestCase):
         self.assertEqual(na["floors"], 1, msg=na)
         self.assertEqual(na["floor_names"], ["Real Tavern"], msg=na)
         self.assertEqual([str(a["name"]) for a in na["actors"]], ["AnonLine1", "Goblin"], msg=na)
+
+    def test_t5_sheet_builder_roundi_overflow_nonstr_compaction_and_cap64(self) -> None:
+        sb = self.results["r1r2r3_adv"]["sheet_builder"]
+        self.assertTrue(sb["is_data_d"], msg=sb)
+        self.assertTrue(sb["is_data_all"], msg=sb)
+        self.assertTrue(sb["nonstr_all_str_keys"], msg=sb)
+
+        for cname in ("card_a", "card_b", "card_c"):
+            c = sb[cname]
+            lv = int(c["total_level"]["base"])
+            pb = int(c["proficiency_bonus"]["base"])
+            spd = int(c["combat"]["speed"])
+            burrow = int(c["combat"]["movement"]["burrow"])
+            hd_max = int(c["combat"]["hit_dice"]["max"])
+            self.assertGreaterEqual(lv, 1, msg=f"{cname}: {lv}")
+            self.assertLessEqual(lv, 99, msg=f"{cname}: {lv}")
+            self.assertGreaterEqual(pb, 2, msg=f"{cname}: {pb}")
+            self.assertLessEqual(pb, 10, msg=f"{cname}: {pb}")
+            self.assertGreaterEqual(spd, 0, msg=f"{cname}: {spd}")
+            self.assertLessEqual(spd, 99999, msg=f"{cname}: {spd}")
+            self.assertGreaterEqual(burrow, 0, msg=f"{cname}: {burrow}")
+            self.assertLessEqual(burrow, 99999, msg=f"{cname}: {burrow}")
+            self.assertGreaterEqual(hd_max, 1, msg=f"{cname}: {hd_max}")
+            self.assertLessEqual(hd_max, 999, msg=f"{cname}: {hd_max}")
+            dumped = json.dumps(c)
+            self.assertNotIn("-9223372036854775808", dumped)
+            self.assertNotIn("1000000000000000000", dumped)
+
+        self.assertEqual(int(sb["card_a"]["total_level"]["base"]), 99)
+        self.assertEqual(int(sb["card_a"]["combat"]["speed"]), 99999)
+        self.assertEqual(int(sb["card_b"]["total_level"]["base"]), 99)
+        self.assertEqual(int(sb["card_b"]["combat"]["speed"]), 99999)
+        self.assertEqual(int(sb["card_b"]["combat"]["movement"]["burrow"]), 99999)
+        self.assertEqual(int(sb["card_c"]["total_level"]["base"]), 1)
+
+        self.assertEqual(sb["card_d_slots"], {"2": {"current": 2, "max": 3}}, msg=sb["card_d_slots"])
+        self.assertLessEqual(int(sb["card_e_bytes"]), 35 * 1024, msg=sb["card_e_bytes"])
+
+        self.assertEqual(int(sb["cap70_total"]), 64, msg=sb)
+        self.assertEqual(int(sb["cap70_placed_kept"]), 35, msg=sb)
+        self.assertTrue(
+            any("超过宿主上限 64" in str(w) for w in sb["cap70_warnings"]),
+            msg=sb["cap70_warnings"],
+        )
+
+        mon = sb["monster_statblock"]
+        self.assertEqual(int(mon["ac"]), 1, msg=mon)
+        self.assertEqual(int(mon["hp_max"]), 1, msg=mon)
+        self.assertEqual(str(mon["cr"]), "40", msg=mon)
+        self.assertIn("99999 尺", str(mon["speed_text"]), msg=mon)
+        self.assertIn("99999 尺", str(mon["senses"]), msg=mon)
+        self.assertNotIn("-9223372036854775808", str(mon["speed_text"]))
+        self.assertNotIn("1000000000000000000", str(mon["speed_text"]))
+        self.assertLessEqual(len(mon["bonus_actions"]), 32)
+        self.assertLessEqual(len(mon["reactions"]), 32)
+        self.assertLessEqual(len(mon["legendary_actions"]), 32)
+
+    def test_t5_mapper_budget_eviction_vision_clamp_and_zero_hp_pc(self) -> None:
+        mp = self.results["r1r2r3_adv"]["mapper"]
+        self.assertTrue(mp["ok_a"], msg=mp)
+        tinfo = mp["tok_info"]
+
+        vis30 = tinfo["Vis30"]
+        vis30_st = vis30["states"]["res://modules/simple_fog/comp_simple_vision.gd"]
+        self.assertLessEqual(float(vis30_st["radius"]), 100000.0, msg=vis30_st)
+        self.assertGreater(float(vis30_st["radius"]), 0.0, msg=vis30_st)
+
+        vis_inf = tinfo["VisInf"]
+        vis_inf_st = vis_inf["states"]["res://modules/simple_fog/comp_simple_vision.gd"]
+        self.assertEqual(float(vis_inf_st["radius"]), 0.0, msg=vis_inf_st)
+
+        dang = tinfo["Dangling"]
+        self.assertIn("res://modules/stat_bubbles/comp_stat_bubble.gd", dang["scripts"])
+        self.assertNotIn("res://modules/monster_compendium/comp_monster_statblock.gd", dang["scripts"])
+        self.assertTrue(bool(dang["states"]["res://modules/stat_bubbles/comp_stat_bubble.gd"]["auto_bridge"]))
+
+        pc0 = tinfo["Hero_0"]
+        self.assertNotIn("res://modules/stat_bubbles/comp_stat_bubble.gd", pc0["scripts"])
+        self.assertEqual(len(str(mp["pc0_card_eid"])), 32, msg=mp["pc0_card_eid"])
+        self.assertEqual(str(mp["pc0_card_eid"]), str(pc0["id"]))
+        self.assertEqual(int(mp["pc0_card_hp"]["max"]), 1, msg=mp["pc0_card_hp"])
+
+        # Partial card eviction under 30 MiB budget
+        self.assertTrue(mp["ok_b"], msg=mp)
+        self.assertGreater(int(mp["cards_b_count"]), 0, msg=mp)
+        self.assertLess(int(mp["cards_b_count"]), 25, msg=mp)
+        self.assertLessEqual(int(mp["world_b_bytes"]), 30 * 1024 * 1024, msg=mp)
+
+        # Full omission under 30 MiB budget
+        self.assertTrue(mp["ok_c"], msg=mp)
+        self.assertFalse(bool(mp["has_sheet_c"]), msg=mp)
+        self.assertLessEqual(int(mp["world_c_bytes"]), 30 * 1024 * 1024, msg=mp)
+        self.assertTrue(
+            any("已省略可选 dnd_character_sheet 模块" in str(w) for w in mp["warnings_c"]),
+            msg=mp["warnings_c"],
+        )
+
+    def test_t5_module_manifest_packs_and_asset_ref_adversarial(self) -> None:
+        mp = self.results["r1r2r3_adv"]["manifest_packs_refs"]
+        self.assertTrue(mp["ambig_depth0_dir"]["open_ok"])
+        self.assertEqual(mp["ambig_depth0_dir"]["manifest_kind"], "world")
+        self.assertTrue(mp["ambig_depth0_zip"]["open_ok"])
+        self.assertEqual(mp["ambig_depth0_zip"]["manifest_kind"], "world")
+
+        self.assertFalse(mp["multi_depth1_mod_zip"]["open_ok"])
+        self.assertIn("归档包含多个候选 module.json", str(mp["multi_depth1_mod_zip"]["open_reason"]))
+        self.assertFalse(mp["mod_no_id"]["open_ok"])
+        self.assertEqual(mp["mod_no_id"]["open_reason"], "module.json 缺少有效的 id 或 name 字段")
+        self.assertFalse(mp["mod_no_marker"]["open_ok"])
+        self.assertEqual(mp["mod_no_marker"]["open_reason"], "JSON 文件不是有效的 FVTT 清单（缺少 system/coreVersion/title）")
+
+        self.assertTrue(mp["mod_version_13"]["open_ok"])
+        self.assertEqual(mp["mod_version_13"]["meta"]["core_version"], "13", msg=mp["mod_version_13"]["meta"])
+
+        self.assertTrue(mp["mod_no_packs_key"]["ins_ok"], msg=mp["mod_no_packs_key"])
+        self.assertEqual(mp["mod_no_packs_key"]["ins_name"], "No Packs Key")
+        self.assertTrue(mp["mod_no_packs_key"]["prep_ok"], msg=mp["mod_no_packs_key"])
+
+        corrupt = mp["mod_corrupt_adv"]
+        self.assertFalse(corrupt["ins_ok"], msg=corrupt)
+        self.assertEqual(corrupt["ins_reason"], "missing_required_collections", msg=corrupt)
+        self.assertFalse(corrupt["prep_ok"], msg=corrupt)
+        self.assertEqual(corrupt["prep_reason"], "missing_required_collections", msg=corrupt)
+        self.assertTrue(
+            any("JSON" in str(w) or "解析错误" in str(w) for w in corrupt["ins_warnings"]),
+            msg=corrupt["ins_warnings"],
+        )
+        self.assertTrue(
+            any("JSON" in str(w) or "解析错误" in str(w) for w in corrupt["prep_warnings"]),
+            msg=corrupt["prep_warnings"],
+        )
+
+        refs = mp["root_mismatch_refs"]
+        self.assertEqual(refs["MODULES/real-mod-id/assets/sub/pic2.png"]["kind"], "local")
+        self.assertTrue(refs["MODULES/real-mod-id/assets/sub/pic2.png"]["exists"])
+        self.assertEqual(refs["modules/real-mod-id/assets/pic%20space.png?v=1#frag"]["kind"], "local")
+        self.assertEqual(refs["modules/real-mod-id/assets/pic%20space.png?v=1#frag"]["rel_path"], "assets/pic space.png")
+        self.assertTrue(refs["modules/real-mod-id/assets/pic%20space.png?v=1#frag"]["exists"])
+        self.assertEqual(refs["modules/real-mod-id/assets/pic%2520space.png"]["kind"], "system")
+        self.assertFalse(refs["modules/real-mod-id/assets/pic%2520space.png"]["exists"])
+        for uref in (
+            "modules/real-mod-id/assets/%3Abad.png",
+            "modules/real-mod-id/assets/%00bad.png",
+            "modules/real-mod-id/../secret.png",
+        ):
+            self.assertEqual(refs[uref]["kind"], "unsafe", msg=f"{uref}: {refs[uref]}")
+            self.assertTrue(refs[uref]["unsafe"], msg=f"{uref}: {refs[uref]}")
+        self.assertEqual(refs["modules/github-branch-main/assets/sub/pic2.png"]["kind"], "local")
+        self.assertTrue(refs["modules/github-branch-main/assets/sub/pic2.png"]["exists"])
+
+        np = mp["norm_pack_paths"]
+        self.assertEqual(np["dotdot"], "")
+        self.assertEqual(np["mid_dotdot"], "")
+        self.assertEqual(np["dot_slash"], "packs/adv.db")
+        self.assertEqual(np["backslash"], "packs/adv")
+
+        so = mp["sanitized_opts"]
+        self.assertEqual(so, {
+            "proxy": "",
+            "import_scenes": True,
+            "import_characters": False,
+            "import_monsters": True,
+            "include_hidden": True,
+            "skip_missing_assets": True,
+            "download_remote_assets": True,
+            "register_entity_library": False,
+        }, msg=so)
+
+    def test_t5_pf2e_normalizer_delta_walls_and_unknown_system(self) -> None:
+        pf = self.results["r1r2r3_adv"]["pf2e_unknown"]
+        self.assertTrue(pf["pf_ok"], msg=pf)
+        self.assertEqual(str(pf["pf_system"]).lower(), "pf2e", msg=pf["pf_system"])
+        self.assertEqual(int(pf["pf_counts"]["walls"]), 3, msg=pf["pf_counts"])
+        self.assertEqual(int(pf["pf_counts"]["doors"]), 1, msg=pf["pf_counts"])
+        self.assertEqual(int(pf["pf_counts"]["hidden"]), 1, msg=pf["pf_counts"])
+
+        sc = pf["pf_scenes"][0]
+        tok_by_name = {str(t["name"]): t for t in sc["tokens"]}
+        self.assertEqual(int(tok_by_name["NegAC"]["ac"]), 0, msg=tok_by_name["NegAC"])
+        self.assertEqual(int(tok_by_name["BadDelta"]["hp_value"]), 20, msg=tok_by_name["BadDelta"])
+        self.assertEqual(int(tok_by_name["BadDelta"]["hp_max"]), 20, msg=tok_by_name["BadDelta"])
+        self.assertEqual(int(tok_by_name["BadDelta"]["ac"]), 15, msg=tok_by_name["BadDelta"])
+        self.assertFalse(bool(tok_by_name["LootHP"]["has_hp"]), msg=tok_by_name["LootHP"])
+        self.assertEqual(int(tok_by_name["LootHP"]["hp_max"]), 0, msg=tok_by_name["LootHP"])
+
+        act_by_name = {str(a["name"]): a for a in pf["pf_actors"]}
+        self.assertEqual(int(act_by_name["PFGuard"]["ac"]), 15, msg=act_by_name["PFGuard"])
+        self.assertFalse(bool(act_by_name["PFChest"]["has_hp"]), msg=act_by_name["PFChest"])
+        self.assertTrue(bool(act_by_name["PFTrap"]["has_hp"]), msg=act_by_name["PFTrap"])
+        self.assertEqual(int(act_by_name["PFTrap"]["hp_value"]), 10, msg=act_by_name["PFTrap"])
+        self.assertEqual(int(act_by_name["PFTrap"]["hp_max"]), 10, msg=act_by_name["PFTrap"])
+
+        self.assertTrue(pf["coc_ok"], msg=pf)
+        self.assertEqual(pf["coc_system"], "coc7", msg=pf)
+        self.assertEqual(int(pf["coc_actors_count"]), 1, msg=pf)
+
+    def test_t5_webp_psai_chunk_ordering_and_truncation(self) -> None:
+        wp = self.results["r1r2r3_adv"]["webp_psai"]
+        ins = wp["inspect"]
+        res = wp["resolve"]
+
+        self.assertTrue(ins["psai_after_vp8l.webp"]["ok"], msg=ins["psai_after_vp8l.webp"])
+        self.assertEqual(res["psai_after_vp8l.webp"]["status"], "local_published", msg=res["psai_after_vp8l.webp"])
+
+        for bad_pre in ("psai_before_vp8l.webp", "exif_before_vp8l.webp", "xmp_before_vp8l.webp", "iccp_no_vp8x.webp", "iccp_after_vp8l.webp"):
+            self.assertFalse(ins[bad_pre]["ok"], msg=f"{bad_pre}: {ins[bad_pre]}")
+            self.assertEqual(ins[bad_pre]["reason"], "invalid_webp_chunk_order", msg=f"{bad_pre}: {ins[bad_pre]}")
+            self.assertEqual(res[bad_pre]["status"], "skipped", msg=f"{bad_pre}: {res[bad_pre]}")
+
+        self.assertFalse(ins["psai_truncated.webp"]["ok"], msg=ins["psai_truncated.webp"])
+        self.assertEqual(ins["psai_truncated.webp"]["reason"], "truncated_webp_chunk", msg=ins["psai_truncated.webp"])
+        self.assertEqual(res["psai_truncated.webp"]["status"], "skipped", msg=res["psai_truncated.webp"])
+        self.assertFalse(
+            any("image_decode_failed" in str(w) for w in wp["warnings"]),
+            msg=wp["warnings"],
+        )
 
 
 if __name__ == "__main__":

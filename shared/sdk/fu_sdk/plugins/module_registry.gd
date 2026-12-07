@@ -1,7 +1,7 @@
 extends RefCounted
 ## Fu vtt 原生功能模块注册表与 R2 未启用检测/警告引擎
 ##
-## 收录官方 DesktopFeatureCatalog 全部 30 个目录模块（9 核心 + 21 可选）
+## 收录官方 DesktopFeatureCatalog 全部 35 个目录模块（9 核心 + 26 可选）
 ## 及 3 个未入正式目录的候选模块（entity_notes / music_board / module_example），
 ## 提供声明式启用状态、FeatureManager 运行时快照探测、Playtest 屏蔽标识、
 ## 组件脚本反查与 R2 警告/策略执行（preserve vs skip）。
@@ -619,7 +619,7 @@ func _build_authoritative_catalog() -> void:
 		"", [], "", false, false, false, false, "", ["entity_placement"]
 	))
 
-	# 21 个可选模块（DesktopFeatureCatalog.optional_entries）
+	# 26 个可选模块（DesktopFeatureCatalog.optional_entries）
 	_register(_entry(
 		"campaign_time", "战役世界时间", false, false, 1, 1,
 		["feature_component_sync"], [], "res://modules/campaign_time/feature.tscn",
@@ -724,6 +724,31 @@ func _build_authoritative_catalog() -> void:
 		"scene_box", "场景盒子", false, false, 1, 1,
 		["feature_edit_mode", "feature_layer_stack", "feature_component_sync"], [], "res://modules/scene_box/feature_scene_box.tscn",
 		"scene_box", ["res://modules/scene_box/comp_scene_box.gd", "res://scenes/candidates/scene_box/comp_scene_box.gd"], "", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"entity_box", "实体收纳盒", false, false, 1, 1,
+		["feature_edit_mode", "feature_floor_system", "feature_layer_stack", "feature_component_sync"], [], "res://modules/entity_box/feature_entity_box.tscn",
+		"entity_box", [], "boxed", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"avg", "舞台演出", false, false, 1, 1,
+		["feature_edit_mode", "feature_entity_library", "feature_component_sync"], [], "res://modules/avg/feature_avg.tscn",
+		"avg", [], "", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"dnd_character_sheet", "D&D 角色卡", false, false, 1, 1,
+		["feature_networking", "feature_component_sync", "feature_edit_mode"], [], "res://modules/dnd_character_sheet/feature_dnd_character_sheet.tscn",
+		"dnd_character_sheet", [], "", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"monster_compendium", "怪物图鉴", false, false, 1, 1,
+		["feature_networking", "feature_component_sync", "feature_edit_mode", "feature_entity_library"], [], "res://modules/monster_compendium/feature_monster_compendium.tscn",
+		"", ["res://modules/monster_compendium/comp_monster_statblock.gd"], "", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"stat_bubbles", "属性气泡", false, false, 1, 1,
+		["feature_networking", "feature_component_sync", "feature_edit_mode"], [], "res://modules/stat_bubbles/feature_stat_bubbles.tscn",
+		"stat_bubbles", ["res://modules/stat_bubbles/comp_stat_bubble.gd"], "", false, false, false, false, "", []
 	))
 
 	# 3 个未入正式目录的候选模块（scenes/candidates/）
