@@ -1236,7 +1236,8 @@ class TestFvttParserWithGodot(unittest.TestCase):
         self.assertEqual(ic["characters"], 1)
         self.assertEqual(ic["walls"], 1)
         self.assertEqual(ic["doors"], 1)
-        self.assertGreaterEqual(ic["unsupported"], 2)  # .gif + user://
+        self.assertEqual(ic["unsupported"], 1)  # user:// (.gif skipped under skip_missing_assets=true)
+        self.assertTrue(any("gif" in str(w).lower() for w in syn["warnings"]), syn["warnings"])
 
         # Token actor_type must be resolved BEFORE filtering out characters
         no_chars = self.batch_results["worlds"]["syn_no_chars"]
@@ -1448,7 +1449,9 @@ class TestFvttParserWithGodot(unittest.TestCase):
         self.assertEqual(zres["scenes_count"], 31)
         self.assertEqual(zres["actors_count"], 229)
         self.assertEqual(zres["folders_count"], 53)
-        self.assertEqual(zres["dangling_tokens_total"], 2)
+        # ansur-dev 0.3.3 treats actorId: null tokens as intentional standalone props (actor_missing=false),
+        # leaving only the genuinely dangling actorId token while preserving all 618 tokens.
+        self.assertEqual(zres["dangling_tokens_total"], 1)
         self.assertEqual(zres["inspect_counts"]["walls"], 3734)
         self.assertEqual(zres["inspect_counts"]["doors"], 123)
         self.assertEqual(sum(s["lights"] for s in zres["scenes"]), 131)

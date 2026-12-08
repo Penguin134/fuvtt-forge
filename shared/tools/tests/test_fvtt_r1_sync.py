@@ -1283,6 +1283,34 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
                         raise AssertionError(f"L1 dual-gen probe failed: rc={p_l1.returncode}\n{p_l1.stderr[-800:]}")
                     cls.dual_gen_results["l1"] = json.loads(l1_out.read_text(encoding="utf-8"))
 
+            # Host Shape (d): Future L1-only host (FusL1KernelHost.cs present, legacy/old sheet & monster absent)
+            l1_only_stub = cls.run_dir / "fus_l1_only_stub"
+            (l1_only_stub / "services" / "l1" / "GodotBridge").mkdir(parents=True, exist_ok=True)
+            (l1_only_stub / "project.godot").write_text(
+                'config_version=5\n\n[application]\nconfig/name="FusL1OnlyStub"\n',
+                encoding="utf-8",
+            )
+            (l1_only_stub / "services" / "l1" / "GodotBridge" / "FusL1KernelHost.cs").write_text(
+                "public partial class FusL1KernelHost {}\n",
+                encoding="utf-8",
+            )
+            l1_only_out = cls.run_dir / "dual_l1_only.json"
+            l1_only_log = cls.run_dir / "dual_l1_only.log"
+            p_l1_only = subprocess.run(
+                [
+                    str(godot_bin), "--headless", "--quit",
+                    "--path", str(l1_only_stub),
+                    "--log-file", str(l1_only_log),
+                    "--script", str(dual_probe.resolve()),
+                    "--", f"--entry={entry_abs}", f"--dnd={dnd_wjson}", f"--pf2e={pf2e_wjson}", f"--out={l1_only_out}",
+                ],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                env=env, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if p_l1_only.returncode != 0 or not l1_only_out.is_file():
+                raise AssertionError(f"Host Shape (d) L1-only probe failed: rc={p_l1_only.returncode}\n{p_l1_only.stderr[-800:]}")
+            cls.dual_gen_results["l1_only"] = json.loads(l1_only_out.read_text(encoding="utf-8"))
+
     @classmethod
     def tearDownClass(cls) -> None:
         if cls.run_dir is not None and cls.run_dir.exists():
@@ -1641,6 +1669,24 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
             for forbidden in ("dnd_character_sheet", "legacy_dnd_character_sheet", "fus.l1_kernel"):
                 self.assertNotIn(forbidden, l1["pf2e"]["module_keys"])
             self.assertEqual(l1["pf2e"]["monster_scripts"], [])
+
+        self.assertIn("l1_only", self.dual_gen_results)
+        l1_only = self.dual_gen_results["l1_only"]
+        self.assertIn("fus.l1_kernel", l1_only["dnd"]["module_keys"])
+        self.assertGreater(l1_only["dnd"]["l1_bytes"], 0)
+        self.assertNotIn("legacy_dnd_character_sheet", l1_only["dnd"]["module_keys"])
+        self.assertNotIn("dnd_character_sheet", l1_only["dnd"]["module_keys"])
+        self.assertEqual(l1_only["dnd"]["monster_scripts"], [])
+        self.assertTrue(
+            any("当前宿主已移除旧版 D&D 角色卡与怪物图鉴兼容模块，已跳过旧版兼容数据写入" in w for w in l1_only["dnd"]["warnings"]),
+            l1_only["dnd"]["warnings"],
+        )
+        self.assertFalse(any("[Obsolete]" in w for w in l1_only["dnd"]["warnings"]), l1_only["dnd"]["warnings"])
+
+        for forbidden in ("dnd_character_sheet", "legacy_dnd_character_sheet", "fus.l1_kernel"):
+            self.assertNotIn(forbidden, l1_only["pf2e"]["module_keys"])
+        self.assertEqual(l1_only["pf2e"]["monster_scripts"], [])
+        self.assertFalse(any("[Obsolete]" in w for w in l1_only["pf2e"]["warnings"]), l1_only["pf2e"]["warnings"])
 
 
 if __name__ == "__main__":
