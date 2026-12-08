@@ -165,9 +165,9 @@ def _create_fake_pck(output_pck: Path, entries: list[tuple[str, Path]]) -> None:
 
 class EnvConfigAndInspectorInWorldTests(BaseInWorldDevtoolsTestCase):
     def test_default_fus_source_ref_and_env_example_hygiene(self) -> None:
-        self.assertEqual(DEFAULT_FUS_SOURCE_REF, "origin/codex/v065-unified-20261125")
+        self.assertEqual(DEFAULT_FUS_SOURCE_REF, "origin/main")
         env_example = (WORKSPACE_ROOT / ".env.example").read_text(encoding="utf-8")
-        self.assertIn("FUS_SOURCE_REF=origin/codex/v065-unified-20261125", env_example)
+        self.assertIn("FUS_SOURCE_REF=origin/main", env_example)
         self.assertIn("FUVTT_INSTALL_DIR=\n", env_example.replace("\r\n", "\n"))
         self.assertIn("FUS_REPO_DIR=\n", env_example.replace("\r\n", "\n"))
         self.assertIn("GODOT_BIN=\n", env_example.replace("\r\n", "\n"))
