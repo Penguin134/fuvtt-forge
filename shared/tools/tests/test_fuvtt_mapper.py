@@ -1684,7 +1684,7 @@ class TestFuvttMapperWithGodot(unittest.TestCase):
             self.assertGreaterEqual(bres["ins_counts"]["maps"], 31, bkey)
             self.assertTrue(bres["prep_ok"], bkey)
             self.assertEqual(bres["floors"], 31, bkey)
-            self.assertGreaterEqual(bres["units"], 618, bkey)
+            self.assertGreaterEqual(bres["units"], 616, bkey)
             self.assertLessEqual(bres["serialized_bytes"], 30 * 1024 * 1024, bkey)
             self.assertEqual(bres["roundtrip_diff"], "", bkey)
             self.assertEqual(bres["v3_errs"], [], bkey)

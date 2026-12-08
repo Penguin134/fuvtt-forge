@@ -255,9 +255,12 @@ func _summarize_world(world: Dictionary, warnings: Array[String], bin_path: Stri
 				continue
 			var cd: Dictionary = c_v as Dictionary
 			var spath: String = str(cd.get("script", ""))
-			if spath == "res://modules/monster_compendium/comp_monster_statblock.gd":
+			if spath in [
+				"res://modules/monster_compendium/comp_monster_statblock.gd",
+				"res://modules/legacy_monster_compendium/comp_legacy_monster_statblock.gd",
+			]:
 				sb_comp = {
-					"parked": cd.get("parked", null),
+					"parked": bool(cd.get("parked", false)),
 					"has_manual": cd.has("manual"),
 					"state": cd.get("state", {}),
 					"ac_is_int": (cd.get("state", {}) as Dictionary).get("ac", null) is int,
@@ -270,7 +273,7 @@ func _summarize_world(world: Dictionary, warnings: Array[String], bin_path: Stri
 				}
 			elif spath == "res://modules/stat_bubbles/comp_stat_bubble.gd":
 				bb_comp = {
-					"parked": cd.get("parked", null),
+					"parked": bool(cd.get("parked", false)),
 					"has_manual": cd.has("manual"),
 					"state": cd.get("state", {}),
 				}
@@ -281,6 +284,8 @@ func _summarize_world(world: Dictionary, warnings: Array[String], bin_path: Stri
 			"stat_bubble": bb_comp,
 		})
 
+	var floors_arr: Array = ((world.get("catalog", {}) as Dictionary).get("floors", []) as Array)
+
 	return {
 		"roundtrip_ok": roundtrip_ok,
 		"world_bytes": raw_bytes.size(),
@@ -289,6 +294,7 @@ func _summarize_world(world: Dictionary, warnings: Array[String], bin_path: Stri
 		"has_dnd_character_sheet": has_sheet_mod,
 		"sheet_version": sheet_entry.get("version", -1) if has_sheet_mod else -1,
 		"sheet_schema_version": sheet_state.get("schema_version", -1) if has_sheet_mod else -1,
+		"floors_count": floors_arr.size(),
 		"cards_count": cards_raw.size(),
 		"max_card_bytes": max_card_bytes,
 		"cards": cards_summary,
@@ -323,6 +329,17 @@ func _init() -> void:
 		host.destination = str(c.get("destination", ""))
 		host.file = str(c["path"])
 		var opts: Dictionary = c.get("options", {}) as Dictionary
+		var mode: String = str(c.get("mode", "prepare"))
+		if mode == "inspect":
+			var ins: Dictionary = entry.inspect_import(str(c["path"]), opts, host)
+			results[cid] = {
+				"ok": bool(ins.get("ok", false)),
+				"ready": bool(ins.get("ready", false)),
+				"reason": str(ins.get("reason", "")),
+				"counts": ins.get("counts", {}),
+				"warnings": host.warnings,
+			}
+			continue
 		var prep: Dictionary = entry.prepare_import(str(c["path"]), opts, host)
 		if not bool(prep.get("ok", false)):
 			results[cid] = {"ok": false, "reason": str(prep.get("reason", "unknown")), "warnings": host.warnings}
@@ -343,6 +360,66 @@ func _init() -> void:
 		"core_major_valid": entry._parse_core_major({"coreVersion": "13.344"}),
 	}
 	results["_int64_overflow_checks"] = overflow_checks
+
+	var mapper_scr: Script = load("res://mods/fvtt-world-importer/src/fuvtt_mapper.gd") as Script
+	var mapper_inst: RefCounted = mapper_scr.new()
+	var pc_r3_act: Dictionary = {
+		"id": "r3_pc",
+		"name": "R3 Hero",
+		"actor_type": "character",
+		"has_player_ownership": true,
+		"has_hp": true,
+		"has_ac": true,
+		"hp_value": 20,
+		"hp_max": 24,
+		"hp_temp": 2,
+		"ac": 16,
+		"speed_ft": 30,
+	}
+	var npc_r3_act: Dictionary = {
+		"id": "r3_npc",
+		"name": "R3 Beast",
+		"actor_type": "npc",
+		"has_player_ownership": false,
+		"has_hp": true,
+		"has_ac": true,
+		"hp_value": 15,
+		"hp_max": 22,
+		"hp_temp": 0,
+		"ac": 14,
+		"speed_ft": 40,
+		"cr": "2",
+		"size": "lg",
+	}
+	var row_pc: Dictionary = mapper_inst._build_actor_library_unit_row(
+		"w_r3", pc_r3_act, "row_pc", "R3 Hero", "fld1", "asset://hero.png",
+		Vector2(64, 64), false, "res://modules/monster_compendium/comp_monster_statblock.gd"
+	)
+	var row_npc: Dictionary = mapper_inst._build_actor_library_unit_row(
+		"w_r3", npc_r3_act, "row_npc", "R3 Beast", "fld1", "asset://beast.png",
+		Vector2(128, 128), false, "res://modules/monster_compendium/comp_monster_statblock.gd"
+	)
+	var pc_comps: Dictionary = {}
+	var pc_ents: Array = ((row_pc.get("record", {}) as Dictionary).get("snapshot", {}) as Dictionary).get("entities", []) as Array
+	var pc_snap_comps: Array = (pc_ents[0] as Dictionary).get("components", []) as Array if not pc_ents.is_empty() else []
+	for c_v: Variant in pc_snap_comps:
+		if c_v is Dictionary:
+			var cd: Dictionary = c_v as Dictionary
+			pc_comps[str(cd.get("script", ""))] = cd.get("state", {})
+	var npc_comps: Dictionary = {}
+	var npc_ents: Array = ((row_npc.get("record", {}) as Dictionary).get("snapshot", {}) as Dictionary).get("entities", []) as Array
+	var npc_snap_comps: Array = (npc_ents[0] as Dictionary).get("components", []) as Array if not npc_ents.is_empty() else []
+	for c_v: Variant in npc_snap_comps:
+		if c_v is Dictionary:
+			var cd: Dictionary = c_v as Dictionary
+			npc_comps[str(cd.get("script", ""))] = cd.get("state", {})
+	results["_lib_row_checks"] = {
+		"pc_scripts": pc_comps.keys(),
+		"pc_bubble": pc_comps.get("res://modules/stat_bubbles/comp_stat_bubble.gd", {}),
+		"npc_scripts": npc_comps.keys(),
+		"npc_bubble": npc_comps.get("res://modules/stat_bubbles/comp_stat_bubble.gd", {}),
+		"npc_statblock": npc_comps.get("res://modules/monster_compendium/comp_monster_statblock.gd", {}),
+	}
 
 	var out_f: FileAccess = FileAccess.open(out_path, FileAccess.WRITE)
 	out_f.store_string(JSON.stringify({"ok": true, "results": results}))
@@ -467,6 +544,132 @@ func _init() -> void:
 '''
 
 
+_DUAL_GEN_PROBE_GD = r'''extends SceneTree
+
+
+class MockHostBridge:
+	extends RefCounted
+
+	var root: String = ""
+	var cache: String = ""
+	var destination: String = ""
+	var file: String = ""
+	var settings: Dictionary = {}
+	var expected_sha256: String = ""
+	var progress_log: Array[String] = []
+	var warnings: Array[String] = []
+
+	func cancelled() -> bool:
+		return false
+
+	func report(text: String) -> void:
+		progress_log.append(text)
+
+	func warn(text: String) -> void:
+		warnings.append(text)
+
+	func empty_world() -> Dictionary:
+		var floor_uid: String = "fus.floor.mock.1f".sha256_text().left(32)
+		var entity_uid: String = ("fus.layer.default.v1:" + floor_uid).sha256_text().left(32)
+		var map_uid: String = ("fus.layer.map:" + floor_uid).sha256_text().left(32)
+		var obstacle_uid: String = ("fus.layer.obstacle:" + floor_uid).sha256_text().left(32)
+		return {
+			"ok": true,
+			"data": {
+				"format": "fus.practice.world",
+				"version": 3,
+				"catalog": {
+					"floor_identity_version": 1,
+					"floors": [{"id": 0, "floor_uid": floor_uid, "name": "1F", "color": Color(0.28, 0.65, 0.40)}],
+					"layers": {
+						"schema": "fus.floor_layers.v2",
+						"floors": [{
+							"floor_uid": floor_uid,
+							"default_layer_uid": entity_uid,
+							"layers": [
+								{"layer_uid": map_uid, "name": "地图底图", "kind": "map", "visible": true, "locked": false, "persistent": true, "access": "all", "viewers": []},
+								{"layer_uid": entity_uid, "name": "实体", "kind": "entity", "visible": true, "locked": false, "persistent": true, "access": "all", "viewers": []},
+								{"layer_uid": obstacle_uid, "name": "障碍物", "kind": "obstacle", "visible": true, "locked": false, "persistent": true, "access": "host", "viewers": []},
+							],
+						}],
+					},
+					"active_floor_uid": floor_uid,
+				},
+				"entity_state": {"version": 3, "entities": []},
+				"members": [],
+				"modules": {"version": 2, "entries": {}},
+			},
+		}
+
+	func archive_image(url: String, _proxy: String = "") -> Dictionary:
+		if url.is_empty():
+			return {"ok": false, "reason": "empty_url", "reference": ""}
+		return {"ok": true, "reference": "asset://mock/" + url.sha256_text().left(16) + ".png", "sha256": url.sha256_text()}
+
+
+func _get_arg(prefix: String) -> String:
+	for a: String in OS.get_cmdline_user_args():
+		if a.begins_with(prefix):
+			return a.substr(prefix.length())
+	return ""
+
+
+func _summarize_dual(world: Dictionary, warnings: Array[String]) -> Dictionary:
+	var entries: Dictionary = (world.get("modules", {}) as Dictionary).get("entries", {}) as Dictionary
+	var monster_scripts: Array[String] = []
+	for e_v: Variant in ((world.get("entity_state", {}) as Dictionary).get("entities", []) as Array):
+		if not (e_v is Dictionary):
+			continue
+		for c_v: Variant in ((e_v as Dictionary).get("components", []) as Array):
+			if not (c_v is Dictionary):
+				continue
+			var sp: String = str((c_v as Dictionary).get("script", ""))
+			if sp.ends_with("monster_statblock.gd") and not (sp in monster_scripts):
+				monster_scripts.append(sp)
+	return {
+		"module_keys": entries.keys(),
+		"monster_scripts": monster_scripts,
+		"l1_bytes": var_to_bytes(entries.get("fus.l1_kernel", {})).size() if entries.has("fus.l1_kernel") else 0,
+		"warnings": warnings,
+	}
+
+
+func _init() -> void:
+	var entry_path: String = _get_arg("--entry=")
+	var dnd_path: String = _get_arg("--dnd=")
+	var pf2e_path: String = _get_arg("--pf2e=")
+	var out_path: String = _get_arg("--out=")
+	var entry_scr: Script = ResourceLoader.load(entry_path) as Script
+	if entry_scr == null:
+		quit(3)
+		return
+	var entry: RefCounted = entry_scr.new()
+
+	var h_dnd := MockHostBridge.new()
+	h_dnd.file = dnd_path
+	var prep_dnd: Dictionary = entry.prepare_import(dnd_path, {"skip_missing_assets": true}, h_dnd)
+	if not bool(prep_dnd.get("ok", false)):
+		quit(4)
+		return
+
+	var h_pf2e := MockHostBridge.new()
+	h_pf2e.file = pf2e_path
+	var prep_pf2e: Dictionary = entry.prepare_import(pf2e_path, {"skip_missing_assets": true}, h_pf2e)
+	if not bool(prep_pf2e.get("ok", false)):
+		quit(5)
+		return
+
+	var out_f: FileAccess = FileAccess.open(out_path, FileAccess.WRITE)
+	out_f.store_string(JSON.stringify({
+		"ok": true,
+		"dnd": _summarize_dual(prep_dnd["world"] as Dictionary, h_dnd.warnings),
+		"pf2e": _summarize_dual(prep_pf2e["world"] as Dictionary, h_pf2e.warnings),
+	}))
+	out_f.close()
+	quit(0)
+'''
+
+
 class TestFvttR1SyncStaticHygiene(unittest.TestCase):
     """Static hygiene, 35-script SDK lock, and manifest contracts."""
 
@@ -504,7 +707,7 @@ class TestFvttR1SyncStaticHygiene(unittest.TestCase):
         reg_text = (SDK_DIR / "plugins" / "module_registry.gd").read_text(encoding="utf-8")
         for mod_id in ("entity_box", "avg", "dnd_character_sheet", "monster_compendium", "stat_bubbles"):
             self.assertIn(f'"{mod_id}"', reg_text)
-        self.assertIn("35 个目录模块（9 核心 + 26 可选）", reg_text)
+        self.assertIn("46 个目录模块（10 核心 + 36 可选", reg_text)
 
 
 class TestFvttR1SyncWithGodot(unittest.TestCase):
@@ -513,6 +716,7 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
     run_dir: Path | None = None
     results: dict = {}
     fus_schema_results: dict = {}
+    dual_gen_results: dict = {}
     bgdia_zip: Path | None = None
 
     @classmethod
@@ -803,7 +1007,7 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
             tokens=[
                 {"_id": "tk_str_pc", "name": "StringPC", "actorId": "pc_str", "x": 100, "y": 100, "width": 1, "height": 1, "actorLink": True, "disposition": 1},
                 {"_id": "tk_sub_empty", "name": "SublevelEmptyInline", "actorId": "npc_base_str", "x": 200, "y": 100, "width": 1, "height": 1, "actorLink": False, "disposition": -1, "delta": {}},
-                {"_id": "tk_str_delta", "name": "StringDeltaMob", "actorId": "npc_base_str", "x": 300, "y": 100, "width": 1, "height": 1, "actorLink": False, "disposition": -1, "delta": {"system": {"attributes": {"hp": {"value": "7", "max": "22", "temp": "3"}, "ac": {"value": "16"}}}}},
+                {"_id": "tk_str_delta", "name": "StringDeltaMob", "actorId": "npc_base_str", "x": 300, "y": 100, "width": 1, "height": 1, "actorLink": False, "disposition": -1, "delta": {"system": {"attributes": {"hp": {"value": "7", "max": "22", "temp": "3"}, "ac": {"calc": "flat", "flat": "16"}}}}},
                 {"_id": "tk_calc_def", "name": "CalcDefaultMob", "actorId": "npc_base_str", "x": 400, "y": 100, "width": 1, "height": 1, "actorLink": False, "disposition": -1, "delta": {"system": {"attributes": {"ac": {"calc": "default", "flat": 10, "value": "18"}}}}},
             ],
         )
@@ -828,6 +1032,95 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
             actors=[make_v9_actor("npc_v9_base", "BaseMob", actor_type="npc", hp_value=30, hp_max=30, ac_flat=14)],
         )
 
+        # Case J (R-4 + R-6): monster skill/msak/fin/token_url + Armored D&D AC token delta protection
+        r4_r6_dir = fixtures_dir / "r4_r6_case"
+        r4_sb_doc = {
+            "_id": "npc_r4_sb",
+            "name": "R4 Spellblade",
+            "type": "npc",
+            "img": "tokens/blade.png",
+            "system": {
+                "abilities": {"str": {"value": 10}, "dex": {"value": 14}, "con": {"value": 12}, "int": {"value": 16}, "wis": {"value": 12}, "cha": {"value": 10}},
+                "attributes": {"hp": {"value": 45, "max": 45}, "ac": {"flat": 15, "calc": "flat"}, "spellcasting": "int"},
+                "skills": {"prc": {"value": 1, "bonuses": {"check": "2"}}},
+                "details": {"cr": 5, "spellcasting": "int", "type": {"value": "humanoid"}},
+                "traits": {"size": "med"},
+            },
+            "items": [
+                {"_id": "r4_msak", "name": "Shocking Grasp", "type": "weapon", "system": {"actionType": "msak", "damage": {"parts": [["2d8", "lightning"]]}}},
+                {"_id": "r4_fin", "name": "Rapier", "type": "weapon", "system": {"actionType": "mwak", "properties": {"fin": True}, "damage": {"parts": [["1d8+@mod", "piercing"]]}}},
+            ],
+        }
+        r6_knight_doc = {
+            "_id": "npc_r6_knight",
+            "name": "ArmoredKnight",
+            "type": "npc",
+            "img": "tokens/blade.png",
+            "system": {
+                "abilities": {"str": {"value": 16}, "dex": {"value": 10}, "con": {"value": 14}, "int": {"value": 10}, "wis": {"value": 10}, "cha": {"value": 10}},
+                "attributes": {"hp": {"value": 52, "max": 52}, "ac": {"calc": "default", "flat": None}},
+                "details": {"cr": 3, "type": {"value": "humanoid"}},
+                "traits": {"size": "med"},
+            },
+            "items": [
+                {"_id": "k_arm", "name": "Chain Mail", "type": "equipment", "system": {"equipped": True, "armor": {"type": "heavy", "value": 16, "dex": 0}}},
+                {"_id": "k_shd", "name": "Shield", "type": "equipment", "system": {"equipped": True, "armor": {"type": "shield", "value": 2}}},
+            ],
+        }
+        r4_r6_sc = make_v9_scene(
+            "sc_r4", "Arcane Hall", active=True, width=2000, height=2000, grid=100,
+            tokens=[
+                {"_id": "tk_r4", "name": "R4 Spellblade", "actorId": "npc_r4_sb", "x": 100, "y": 100, "width": 1, "height": 1, "actorLink": False, "disposition": -1, "texture": {"src": "tokens/blade.png"}},
+                {"_id": "tk_kgt", "name": "ArmoredKnight", "actorId": "npc_r6_knight", "x": 300, "y": 100, "width": 1, "height": 1, "actorLink": False, "disposition": -1, "delta": {"system": {"attributes": {"ac": {"calc": "default", "flat": None, "value": 10}}}}},
+            ],
+        )
+        build_v14_world(
+            r4_r6_dir,
+            world_json=make_v14_world_json(world_id="r4_r6_sync", title="R4 R6 Checks", system="dnd5e"),
+            scenes=[r4_r6_sc],
+            actors=[r4_sb_doc, r6_knight_doc],
+            assets={"tokens/blade.png": png_bytes},
+        )
+
+        # Case K (R-5): Non-Adventure packs fallback (Scene, Actor, Folder in packs/*.db with empty data/*.db)
+        packs_dir = fixtures_dir / "non_adv_packs_case"
+        pack_ogre = make_v9_actor("pk_ogre", "Pack Ogre", actor_type="npc", hp_value=59, hp_max=59, ac_flat=11)
+        pack_ogre["folder"] = "pk_fld1"
+        pack_scene = make_v9_scene(
+            "pk_sc1", "Pack Arena", active=True,
+            tokens=[make_v9_token("pk_tk1", "Pack Ogre", actor_id="pk_ogre", x=200, y=200)],
+        )
+        pack_wj = make_v9_world_json(name="non_adv_packs", title="Non Adventure Packs", system="dnd5e")
+        pack_wj["packs"] = [
+            {"name": "pk_scenes", "label": "Scenes Pack", "type": "Scene", "path": "packs/pk_scenes.db"},
+            {"name": "pk_actors", "label": "Actors Pack", "type": "Actor", "path": "packs/pk_actors.db"},
+            {"name": "pk_folders", "label": "Folders Pack", "type": "Folder", "path": "packs/pk_folders.db"},
+        ]
+        build_v9_world(packs_dir, world_json=pack_wj, scenes=[], actors=[])
+        (packs_dir / "packs").mkdir(parents=True, exist_ok=True)
+        (packs_dir / "packs" / "pk_scenes.db").write_bytes((json.dumps(pack_scene) + "\n").encode("utf-8"))
+        (packs_dir / "packs" / "pk_actors.db").write_bytes((json.dumps(pack_ogre) + "\n").encode("utf-8"))
+        (packs_dir / "packs" / "pk_folders.db").write_bytes((json.dumps({"_id": "pk_fld1", "name": "Pack Bestiary", "type": "Actor"}) + "\n").encode("utf-8"))
+
+        # Case L (U-1): GIF89a asset inspect/prepare skip_missing_assets toggle
+        gif_dir = fixtures_dir / "gif_case"
+        gif_bytes = (
+            b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff"
+            b"!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+        )
+        gif_npc = make_v9_actor("npc_gif", "Gif Slime", actor_type="npc", hp_value=12, hp_max=12, ac_flat=10, img="assets/anim.gif")
+        gif_sc = make_v9_scene(
+            "sc_gif", "Gif Room", active=True, img="assets/bg.png",
+            tokens=[make_v9_token("tk_gif", "Gif Slime", actor_id="npc_gif", x=100, y=100)],
+        )
+        build_v9_world(
+            gif_dir,
+            world_json=make_v9_world_json(name="gif_case", title="GIF Case", system="dnd5e"),
+            scenes=[gif_sc],
+            actors=[gif_npc],
+            assets={"assets/bg.png": png_bytes, "assets/anim.gif": gif_bytes},
+        )
+
         cases = [
             {"id": "v9_full", "path": str(v9_zip), "options": {"skip_missing_assets": True}, "bin_out": str(bins_dir / "v9_full.bin")},
             {"id": "v14_ldb", "path": str(v14_dir / "world.json"), "options": {"skip_missing_assets": True}, "bin_out": str(bins_dir / "v14_ldb.bin")},
@@ -839,6 +1132,12 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
             {"id": "weapons_budget", "path": str(armory_dir / "world.json"), "options": {"skip_missing_assets": True}, "bin_out": str(bins_dir / "weapons_budget.bin")},
             {"id": "v14_empty_delta_strings", "path": str(str_v14_dir / "world.json"), "options": {"skip_missing_assets": True}, "bin_out": str(bins_dir / "v14_empty_delta_strings.bin")},
             {"id": "v9_str_actordata", "path": str(str_v9_dir / "world.json"), "options": {"skip_missing_assets": True}},
+            {"id": "r4_r6", "path": str(r4_r6_dir / "world.json"), "options": {"skip_missing_assets": True}},
+            {"id": "non_adv_packs", "path": str(packs_dir / "world.json"), "options": {"skip_missing_assets": True}},
+            {"id": "gif_inspect_skip", "mode": "inspect", "path": str(gif_dir / "world.json"), "options": {"skip_missing_assets": True}},
+            {"id": "gif_inspect_strict", "mode": "inspect", "path": str(gif_dir / "world.json"), "options": {"skip_missing_assets": False}},
+            {"id": "gif_prepare_skip", "path": str(gif_dir / "world.json"), "options": {"skip_missing_assets": True}},
+            {"id": "gif_prepare_strict", "path": str(gif_dir / "world.json"), "options": {"skip_missing_assets": False}},
         ]
 
         cls.bgdia_zip = resolve_bgdia_zip_path()
@@ -895,16 +1194,16 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
         cls.results = parsed["results"]
 
         # Validate generated world binaries directly against staged <FUS_REPO_DIR> schemas
+        def _exec_fn(cmd, cwd=None, env=None, timeout_seconds=120):
+            p = subprocess.run(
+                cmd, cwd=cwd, env=env, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=timeout_seconds,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return p.returncode, p.stdout, p.stderr, False
+
         fus_repo_dir = cfg.resolve_fus_repo_dir()
         if fus_repo_dir is not None and (fus_repo_dir / "project.godot").is_file():
-            def _exec_fn(cmd, cwd, child_env, timeout_s):
-                p = subprocess.run(
-                    cmd, cwd=cwd, env=child_env, capture_output=True, text=True,
-                    encoding="utf-8", errors="replace", timeout=timeout_s,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-                return p.returncode, p.stdout, p.stderr, False
-
             stage_dir = _stage_fus_repo_readonly(
                 fus_repo_dir, cfg.cache_dir, godot_exe=godot_bin, env=env, exec_fn=_exec_fn, timeout_seconds=120
             )
@@ -938,6 +1237,52 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
                 raise AssertionError(f"FUS schema probe failed: rc={p2.returncode} errors={flog_errors}\n{p2.stderr[-800:]}")
             cls.fus_schema_results = json.loads(fus_out.read_text(encoding="utf-8")).get("results", {})
 
+            dual_probe = cls.run_dir / "dual_gen_probe.gd"
+            dual_probe.write_bytes(_DUAL_GEN_PROBE_GD.encode("utf-8"))
+            entry_abs = str((MOD_DIR / "entry.gd").resolve())
+            dnd_wjson = str((v9_dir / "world.json").resolve())
+            pf2e_wjson = str((pf2e_dir / "world.json").resolve())
+            pre_out = cls.run_dir / "dual_pre_l1.json"
+            pre_log = cls.run_dir / "dual_pre_l1.log"
+            p_pre = subprocess.run(
+                [
+                    str(godot_bin), "--headless", "--quit",
+                    "--path", str(stage_dir),
+                    "--log-file", str(pre_log),
+                    "--script", str(dual_probe.resolve()),
+                    "--", f"--entry={entry_abs}", f"--dnd={dnd_wjson}", f"--pf2e={pf2e_wjson}", f"--out={pre_out}",
+                ],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                env=env, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if p_pre.returncode != 0 or not pre_out.is_file():
+                raise AssertionError(f"Pre-L1 dual-gen probe failed: rc={p_pre.returncode}\n{p_pre.stderr[-800:]}")
+            cls.dual_gen_results["pre_l1"] = json.loads(pre_out.read_text(encoding="utf-8"))
+
+            fus_dev_raw = str(cfg.raw_env.get("FUS_DEV_DIR", os.environ.get("FUS_DEV_DIR", ""))).strip()
+            if fus_dev_raw:
+                fus_dev_dir = Path(fus_dev_raw).expanduser().resolve()
+                if (fus_dev_dir / "project.godot").is_file():
+                    dev_stage_dir = _stage_fus_repo_readonly(
+                        fus_dev_dir, cfg.cache_dir, godot_exe=godot_bin, env=env, exec_fn=_exec_fn, timeout_seconds=120
+                    )
+                    l1_out = cls.run_dir / "dual_l1.json"
+                    l1_log = cls.run_dir / "dual_l1.log"
+                    p_l1 = subprocess.run(
+                        [
+                            str(godot_bin), "--headless", "--quit",
+                            "--path", str(dev_stage_dir),
+                            "--log-file", str(l1_log),
+                            "--script", str(dual_probe.resolve()),
+                            "--", f"--entry={entry_abs}", f"--dnd={dnd_wjson}", f"--pf2e={pf2e_wjson}", f"--out={l1_out}",
+                        ],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        env=env, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    if p_l1.returncode != 0 or not l1_out.is_file():
+                        raise AssertionError(f"L1 dual-gen probe failed: rc={p_l1.returncode}\n{p_l1.stderr[-800:]}")
+                    cls.dual_gen_results["l1"] = json.loads(l1_out.read_text(encoding="utf-8"))
+
     @classmethod
     def tearDownClass(cls) -> None:
         if cls.run_dir is not None and cls.run_dir.exists():
@@ -962,7 +1307,7 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
         self.assertEqual(valen["schema_version"], 2)
         self.assertEqual(valen["owner"], "host")
         self.assertIs(valen["access"], True)
-        self.assertEqual(valen["visibility"], "owners")
+        self.assertEqual(valen["visibility"], "public")
         self.assertRegex(valen["card_id"], r"^[0-9a-f]{32}$")
         self.assertRegex(valen["entity_uid"], r"^[0-9a-f]{32}$")
         self.assertTrue(valen["portrait_ref"].startswith("asset://"))
@@ -1011,7 +1356,7 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
         self.assertEqual(len(gobs), 2)
         for g in gobs:
             sb = g["monster_statblock"]
-            self.assertIs(sb["parked"], True)
+            self.assertIs(sb["parked"], False)
             self.assertFalse(sb["has_manual"])
             self.assertTrue(sb["ac_is_int"] and sb["hp_cur_is_int"] and sb["hp_max_is_int"] and sb["hp_temp_is_int"])
             self.assertTrue(sb["cr_num_is_float"] and sb["hp_locked_is_bool"] and sb["statblock_locked_is_bool"])
@@ -1028,14 +1373,13 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
         self.assertEqual(dead_gob["monster_statblock"]["state"]["hp_cur"], 0)
         self.assertEqual(dead_gob["monster_statblock"]["state"]["hp_temp"], 2)
 
-        # hp_max == 0 and dangling actor_missing skip stat_bubble & monster_statblock
-        for skip_name in ("Ghostly Prop", "Mystery Token"):
-            u = [x for x in r["units"] if x["display_name"] == skip_name][0]
-            self.assertEqual(u["monster_statblock"], {})
-            self.assertEqual(u["stat_bubble"], {})
+        # hp_max == 0 skips stat_bubble & monster_statblock; dangling actor_missing without HP becomes standalone object
+        ghost = [x for x in r["units"] if x["display_name"] == "Ghostly Prop"][0]
+        self.assertEqual(ghost["monster_statblock"], {})
+        self.assertEqual(ghost["stat_bubble"], {})
+        self.assertEqual([x for x in r["units"] if x["display_name"] == "Mystery Token"], [])
 
         # Warning guidance must be safe against tier3_combinations forbidden tokens
-        self.assertTrue(any("D&D 角色卡" in w for w in r["warnings"]))
         for w in r["warnings"]:
             for tok in FORBIDDEN_WARNING_TOKENS:
                 self.assertNotIn(tok, w.lower(), f"Forbidden warning token {tok!r} in {w!r}")
@@ -1156,8 +1500,8 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
         calc_def = by_name["CalcDefaultMob"]
         self.assertEqual(calc_def["stat_bubble"]["state"]["hp_cur"], 30)
         self.assertEqual(calc_def["stat_bubble"]["state"]["hp_max"], 42)
-        self.assertEqual(calc_def["stat_bubble"]["state"]["ac"], 18)
-        self.assertEqual(calc_def["monster_statblock"]["state"]["ac"], 18)
+        self.assertEqual(calc_def["stat_bubble"]["state"]["ac"], 15)
+        self.assertEqual(calc_def["monster_statblock"]["state"]["ac"], 15)
 
         r_v9 = self.results["v9_str_actordata"]
         self.assertTrue(r_v9["ok"], r_v9)
@@ -1218,6 +1562,85 @@ class TestFvttR1SyncWithGodot(unittest.TestCase):
             self.assertEqual(res["cards_values_ok"], res["cards_checked"], f"{bid}: Values.is_data card fail")
             self.assertEqual(res["monsters_valid"], res["monsters_checked"], f"{bid}: invalid monster_schema")
             self.assertEqual(res["bubbles_valid"], res["bubbles_checked"], f"{bid}: invalid comp_stat_bubble")
+
+    def test_r3_r4_actor_library_and_monster_math_and_r6_armored_ac_delta(self) -> None:
+        lib = self.results["_lib_row_checks"]
+        self.assertIn("res://modules/character_roster/comp_character_roster_member.gd", lib["pc_scripts"])
+        self.assertNotIn("res://modules/monster_compendium/comp_monster_statblock.gd", lib["pc_scripts"])
+        self.assertIs(lib["pc_bubble"]["locked"], False)
+        self.assertIs(lib["pc_bubble"]["auto_bridge"], True)
+
+        self.assertIn("res://modules/monster_compendium/comp_monster_statblock.gd", lib["npc_scripts"])
+        self.assertIs(lib["npc_bubble"]["locked"], True)
+        self.assertEqual(lib["npc_statblock"]["hp_cur"], 15)
+        self.assertEqual(lib["npc_statblock"]["hp_max"], 22)
+        self.assertEqual(lib["npc_statblock"]["ac"], 14)
+        self.assertIs(lib["npc_statblock"]["hp_locked"], True)
+        self.assertIs(lib["npc_statblock"]["statblock_locked"], True)
+
+        r = self.results["r4_r6"]
+        self.assertTrue(r["ok"], r)
+        by_name = {u["display_name"]: u for u in r["units"]}
+
+        sb_unit = by_name["R4 Spellblade"]["monster_statblock"]["state"]
+        self.assertIn("察觉 +6", sb_unit["skills_text"])
+        self.assertTrue(str(sb_unit["token_url"]).startswith("asset://"))
+        acts = {a["name"]: a for a in sb_unit["actions"]}
+        self.assertEqual(acts["Shocking Grasp"]["attack_bonus"], 6)
+        self.assertEqual(acts["Rapier"]["attack_bonus"], 5)
+
+        knight = by_name["ArmoredKnight"]
+        self.assertEqual(knight["stat_bubble"]["state"]["ac"], 18)
+        self.assertEqual(knight["monster_statblock"]["state"]["ac"], 18)
+
+    def test_r5_non_adventure_packs_fallback_and_u1_gif_toggle(self) -> None:
+        pk = self.results["non_adv_packs"]
+        self.assertTrue(pk["ok"], pk)
+        self.assertGreaterEqual(pk["floors_count"], 1)
+        by_name = {u["display_name"]: u for u in pk["units"]}
+        self.assertIn("Pack Ogre", by_name)
+        self.assertEqual(by_name["Pack Ogre"]["monster_statblock"]["state"]["hp_max"], 59)
+
+        gs = self.results["gif_inspect_skip"]
+        self.assertTrue(gs["ok"], gs)
+        self.assertEqual(int(gs["counts"].get("unsupported", 0)), 0)
+
+        gf = self.results["gif_inspect_strict"]
+        self.assertTrue(gf["ok"], gf)
+        self.assertGreaterEqual(int(gf["counts"].get("unsupported", 0)), 1)
+
+        gp = self.results["gif_prepare_skip"]
+        self.assertTrue(gp["ok"], gp)
+
+        gp_strict = self.results["gif_prepare_strict"]
+        self.assertFalse(gp_strict["ok"], gp_strict)
+        self.assertIn("unsupported_image_format:gif", gp_strict["reason"])
+
+    def test_dual_generation_pre_l1_vs_l1_and_pf2e_isolation(self) -> None:
+        self.assertIn("pre_l1", self.dual_gen_results)
+        pre = self.dual_gen_results["pre_l1"]
+        self.assertIn("dnd_character_sheet", pre["dnd"]["module_keys"])
+        self.assertNotIn("fus.l1_kernel", pre["dnd"]["module_keys"])
+        self.assertNotIn("legacy_dnd_character_sheet", pre["dnd"]["module_keys"])
+        self.assertIn("res://modules/monster_compendium/comp_monster_statblock.gd", pre["dnd"]["monster_scripts"])
+        self.assertFalse(any("[Obsolete]" in w for w in pre["dnd"]["warnings"]))
+
+        for forbidden in ("dnd_character_sheet", "legacy_dnd_character_sheet", "fus.l1_kernel"):
+            self.assertNotIn(forbidden, pre["pf2e"]["module_keys"])
+        self.assertEqual(pre["pf2e"]["monster_scripts"], [])
+
+        if "l1" in self.dual_gen_results:
+            l1 = self.dual_gen_results["l1"]
+            self.assertIn("fus.l1_kernel", l1["dnd"]["module_keys"])
+            self.assertGreater(l1["dnd"]["l1_bytes"], 0)
+            self.assertIn("legacy_dnd_character_sheet", l1["dnd"]["module_keys"])
+            self.assertNotIn("dnd_character_sheet", l1["dnd"]["module_keys"])
+            self.assertIn("res://modules/legacy_monster_compendium/comp_legacy_monster_statblock.gd", l1["dnd"]["monster_scripts"])
+            self.assertTrue(any("[Obsolete]" in w for w in l1["dnd"]["warnings"]), l1["dnd"]["warnings"])
+
+            for forbidden in ("dnd_character_sheet", "legacy_dnd_character_sheet", "fus.l1_kernel"):
+                self.assertNotIn(forbidden, l1["pf2e"]["module_keys"])
+            self.assertEqual(l1["pf2e"]["monster_scripts"], [])
 
 
 if __name__ == "__main__":

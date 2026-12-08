@@ -109,6 +109,12 @@ EXPECTED_INSPECT_COUNT_KEYS = {
 
 def _resolve_real_pf2e_7z() -> Path | None:
     env_val = os.environ.get("FUVTT_PF2E_7Z", "").strip()
+    if not env_val:
+        try:
+            cfg = load_config(_WORKSPACE_ROOT)
+            env_val = str(cfg.raw_env.get("FUVTT_PF2E_7Z", "")).strip()
+        except Exception:
+            env_val = ""
     if env_val:
         p = Path(env_val).expanduser()
         return p if p.is_file() else None
@@ -399,10 +405,10 @@ func _summarize_world(world: Dictionary, warnings: Array[String], bin_path: Stri
 				var sp: String = str(cd.get("script", ""))
 				if sp == "res://modules/stat_bubbles/comp_stat_bubble.gd":
 					bubble_count += 1
-					bb_comp = {"parked": cd.get("parked", null), "has_manual": cd.has("manual"), "state": cd.get("state", {})}
+					bb_comp = {"parked": bool(cd.get("parked", false)), "has_manual": cd.has("manual"), "state": cd.get("state", {})}
 				elif sp == "res://modules/monster_compendium/comp_monster_statblock.gd":
 					statblock_count += 1
-					sb_comp = {"parked": cd.get("parked", null), "has_manual": cd.has("manual"), "state": cd.get("state", {})}
+					sb_comp = {"parked": bool(cd.get("parked", false)), "has_manual": cd.has("manual"), "state": cd.get("state", {})}
 			units.append({
 				"id": str(ent.get("id", "")),
 				"display_name": dname,
@@ -527,6 +533,36 @@ func _init() -> void:
 	)
 	results["_norm_unit"] = norm_res
 
+	var lib_row_checks: Dictionary = {}
+	var mapper_scr: Script = load("res://mods/fvtt-world-importer/src/fuvtt_mapper.gd") as Script
+	var mapper_probe: RefCounted = mapper_scr.new()
+	var pf_npc_row: Dictionary = mapper_probe._build_actor_library_unit_row(
+		"pf_lib_w",
+		{"id": "pf_n1", "name": "PF Lib Orc", "actor_type": "npc", "hp_value": 24, "hp_max": 24, "ac": 18, "has_hp": true, "has_ac": true},
+		"row_pf_n1",
+		"PF Lib Orc",
+		"",
+		"",
+		Vector2(64, 64),
+		true,
+		""
+	)
+	var pf_ents: Array = ((pf_npc_row.get("record", {}) as Dictionary).get("snapshot", {}) as Dictionary).get("entities", []) as Array
+	var pf_comps: Array = (pf_ents[0] as Dictionary).get("components", []) as Array if not pf_ents.is_empty() else []
+	var pf_row_bb: Dictionary = {}
+	var pf_row_has_sb: bool = false
+	for pc_v: Variant in pf_comps:
+		if pc_v is Dictionary:
+			var pcd: Dictionary = pc_v as Dictionary
+			var psp: String = str(pcd.get("script", ""))
+			if psp.ends_with("comp_stat_bubble.gd"):
+				pf_row_bb = pcd.get("state", {}) as Dictionary
+			elif psp.ends_with("monster_statblock.gd"):
+				pf_row_has_sb = true
+	lib_row_checks["pf2e_bubble"] = pf_row_bb
+	lib_row_checks["pf2e_has_statblock"] = pf_row_has_sb
+	results["_lib_row_checks"] = lib_row_checks
+
 	var out_f: FileAccess = FileAccess.open(out_path, FileAccess.WRITE)
 	out_f.store_string(JSON.stringify({"ok": true, "results": results}))
 	out_f.close()
@@ -583,6 +619,7 @@ func _init() -> void:
 		out[bid] = {"checked": checked, "valid": valid}
 
 	bb_inst.free()
+
 	var out_f: FileAccess = FileAccess.open(out_path, FileAccess.WRITE)
 	out_f.store_string(JSON.stringify({"ok": true, "results": out}))
 	out_f.close()
@@ -833,6 +870,32 @@ class TestFvttPf2eWithGodot(unittest.TestCase):
 
         # 5. D&D v9 ac.value non-regression guard (Fist of Bane calc=default value=10 + Chain Mail + Shield -> 18)
         dnd_v9_dir = fixtures_dir / "dnd_v9_ac_guard"
+        # 5b. R-2 PF2e PC & familiar lacking persisted hp.max (hp.max omitted/0 while hp.value > 0)
+        pf_r2_dir = fixtures_dir / "pf2e_r2_hp_fallback"
+        ezren_missing_max = _make_pf2e_actor("pf_ez", "Ezren MissingMax", actor_type="character", hp_value=28, hp_max=0, ac_value=17, level=2)
+        del ezren_missing_max["system"]["attributes"]["hp"]["max"]
+        seoni_calc_max = _make_pf2e_actor("pf_seo", "Seoni AncestryMax", actor_type="character", hp_value=18, hp_max=0, ac_value=16, level=2, abilities={"str": {"mod": 0}, "dex": {"mod": 2}, "con": {"mod": 1}, "int": {"mod": 1}, "wis": {"mod": 0}, "cha": {"mod": 4}})
+        seoni_calc_max["items"] = [
+            {"_id": "anc1", "name": "Human", "type": "ancestry", "system": {"hp": 8}},
+            {"_id": "cls1", "name": "Sorcerer", "type": "class", "system": {"hp": 6}},
+        ]
+        owl_familiar = _make_pf2e_actor("pf_fam", "Owl Familiar", actor_type="familiar", hp_value=10, hp_max=0, ac_value=15, level=2)
+        _write_pf2e_ldb_module(
+            pf_r2_dir,
+            module_json=_make_pf2e_module_json(module_id="pf2e-r2-hp", title="PF2e R2 HP"),
+            scenes=[
+                _make_pf2e_scene(
+                    "sc_r2",
+                    "Study",
+                    tokens=[
+                        {"_id": "tk_ez", "name": "Ezren MissingMax", "actorId": "pf_ez", "actorLink": True, "x": 100, "y": 100, "width": 1, "height": 1},
+                        {"_id": "tk_seo", "name": "Seoni AncestryMax", "actorId": "pf_seo", "actorLink": True, "x": 200, "y": 100, "width": 1, "height": 1},
+                        {"_id": "tk_fam", "name": "Owl Familiar", "actorId": "pf_fam", "actorLink": False, "x": 300, "y": 100, "width": 1, "height": 1},
+                    ],
+                )
+            ],
+            actors=[ezren_missing_max, seoni_calc_max, owl_familiar],
+        )
         fist = make_v9_actor(
             "npc_fob",
             "Fist of Bane",
@@ -890,12 +953,15 @@ class TestFvttPf2eWithGodot(unittest.TestCase):
             {"id": "pf2e_world_ldb", "path": str(pf_world_dir / "world.json"), "options": {"skip_missing_assets": True}, "bin_out": str(bins_dir / "pf2e_world_ldb.bin")},
             {"id": "pf2e_nopacks", "path": str(nopacks_mj), "options": {"skip_missing_assets": True}, "run_prepare": False},
             {"id": "dnd_v9_ac_guard", "path": str(dnd_v9_dir / "world.json"), "options": {"skip_missing_assets": True}},
+            {"id": "pf2e_r2_hp", "path": str(pf_r2_dir / "module.json"), "options": {"skip_missing_assets": True}},
         ]
 
         # Optional real PF2e AP204 .7z
         real_7z = _resolve_real_pf2e_7z()
         if real_7z is not None:
             cls.has_real_7z = True
+            if shutil.which("7z") or shutil.which("7zz") or Path("C:/Program Files/7-Zip/7z.exe").is_file() or shutil.which("tar"):
+                cases.append({"id": "real_ap204_7z", "path": str(real_7z), "options": {"skip_missing_assets": True}})
             ap_ext_dir = cls.run_dir / "ap204_extracted"
             ap_ext_dir.mkdir(parents=True, exist_ok=True)
             tar_proc = subprocess.run(
@@ -947,10 +1013,10 @@ class TestFvttPf2eWithGodot(unittest.TestCase):
 
         fus_repo_dir = cfg.resolve_fus_repo_dir()
         if fus_repo_dir is not None and (fus_repo_dir / "project.godot").is_file():
-            def _exec_fn(cmd, cwd, child_env, timeout_s):
+            def _exec_fn(cmd, cwd=None, env=None, timeout_seconds=120):
                 p = subprocess.run(
-                    cmd, cwd=cwd, env=child_env, capture_output=True, text=True,
-                    encoding="utf-8", errors="replace", timeout=timeout_s,
+                    cmd, cwd=cwd, env=env, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=timeout_seconds,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 return p.returncode, p.stdout, p.stderr, False
@@ -1028,7 +1094,7 @@ class TestFvttPf2eWithGodot(unittest.TestCase):
 
             # Valeros PC
             val = by_name["Valeros"]["stat_bubble"]
-            self.assertIs(val["parked"], True)
+            self.assertIs(val["parked"], False)
             self.assertFalse(val["has_manual"])
             self.assertEqual(set(val["state"].keys()), EXPECTED_BUBBLE_KEYS)
             self.assertEqual(val["state"]["hp_cur"], 52)
@@ -1172,10 +1238,41 @@ class TestFvttPf2eWithGodot(unittest.TestCase):
             self.assertGreater(res["checked"], 0, bid)
             self.assertEqual(res["valid"], res["checked"], f"{bid}: invalid comp_stat_bubble: {res}")
 
+    def test_pf2e_r2_missing_hp_max_and_library_unit_row(self) -> None:
+        prep = self.results["pf2e_r2_hp"]["prepare"]
+        self.assertTrue(prep["ok"], prep)
+        self.assertFalse(prep["has_dnd_character_sheet"])
+        self.assertEqual(prep["statblock_count"], 0)
+        by_name = {u["display_name"]: u for u in prep["units"]}
+
+        ez = by_name["Ezren MissingMax"]["stat_bubble"]["state"]
+        self.assertEqual(ez["hp_cur"], 28)
+        self.assertEqual(ez["hp_max"], 28)
+        self.assertIs(ez["auto_bridge"], False)
+
+        seo = by_name["Seoni AncestryMax"]["stat_bubble"]["state"]
+        # 8 + (6 + 1) * 2 = 22
+        self.assertEqual(seo["hp_cur"], 18)
+        self.assertEqual(seo["hp_max"], 22)
+        self.assertIs(seo["auto_bridge"], False)
+
+        fam = by_name["Owl Familiar"]["stat_bubble"]["state"]
+        self.assertEqual(fam["hp_cur"], 10)
+        self.assertEqual(fam["hp_max"], 10)
+        self.assertIs(fam["auto_bridge"], False)
+
+        lr = self.results["_lib_row_checks"]
+        self.assertIs(lr["pf2e_has_statblock"], False)
+        self.assertEqual(lr["pf2e_bubble"]["hp_max"], 24)
+        self.assertIs(lr["pf2e_bubble"]["auto_bridge"], False)
+
     def test_real_pf2e_ap204_archive_if_present(self) -> None:
         if not self.has_real_7z or "real_ap204_dir" not in self.results:
             self.skipTest("Real PF2e AP204 .7z not present in environment")
-        for cid in ("real_ap204_dir", "real_ap204_zip"):
+        case_ids = ["real_ap204_dir", "real_ap204_zip"]
+        if "real_ap204_7z" in self.results:
+            case_ids.append("real_ap204_7z")
+        for cid in case_ids:
             ins = self.results[cid]["inspect"]
             self.assertTrue(ins["ok"], ins)
             prep = self.results[cid]["prepare"]

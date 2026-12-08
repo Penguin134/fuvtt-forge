@@ -580,7 +580,7 @@ class Tier2R1R2BoundaryTests(unittest.TestCase):
             comp = get_component(u, "comp_monster_statblock.gd")
             self.assertIsNotNone(comp)
             assert comp is not None
-            self.assertIs(comp.get("parked"), True)
+            self.assertIs(bool(comp.get("parked", False)), False)
             self.assertNotIn("manual", comp)
 
     def test_t2_f2_05_dangling_npc_token_with_missing_actor_id(self) -> None:

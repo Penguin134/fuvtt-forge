@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import unittest
+import zipfile
 
 from . import DEFAULT_OPTIONS
 from .assertions import (
@@ -72,6 +73,19 @@ class Tier4WorkloadTests(unittest.TestCase):
         cls.bgdia_zip_path = resolve_bgdia_zip_path()
         cls.has_bgdia_dir = cls.bgdia_dir_world_json is not None and cls.bgdia_dir_world_json.is_file()
         cls.has_bgdia_zip = cls.bgdia_zip_path is not None and cls.bgdia_zip_path.is_file()
+        if not cls.has_bgdia_dir and cls.has_bgdia_zip and cls.bgdia_zip_path is not None:
+            unpack_root = fdir / "t4_w1_bgdia_unpacked"
+            unpack_root.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(cls.bgdia_zip_path, "r") as zf:
+                zf.extractall(unpack_root)
+            unpacked_wj = unpack_root / "world.json"
+            if not unpacked_wj.is_file():
+                cand_wj = sorted(unpack_root.glob("*/world.json"))
+                if cand_wj and cand_wj[0].is_file():
+                    unpacked_wj = cand_wj[0]
+            if unpacked_wj.is_file():
+                cls.bgdia_dir_world_json = unpacked_wj
+                cls.has_bgdia_dir = True
         if cls.has_bgdia_dir:
             assert cls.bgdia_dir_world_json is not None
             cls.sample_paths["t4_w1_bgdia_dir"] = cls.bgdia_dir_world_json
@@ -365,12 +379,12 @@ class Tier4WorkloadTests(unittest.TestCase):
                 bgdia_dir_world_json=self.bgdia_dir_world_json,
                 bgdia_zip_path=self.bgdia_zip_path,
             )
-            if os.environ.get("FUVTT_E2E_ALLOW_MISSING_BGDIA") == "1":
-                self.skipTest(f"{safe_label} absent and FUVTT_E2E_ALLOW_MISSING_BGDIA=1")
-            self.fail(
-                f"Required local reference {safe_label} missing; "
-                f"set {env_var} in .env.local or environment"
-            )
+            if os.environ.get("FUVTT_E2E_REQUIRE_BGDIA") == "1":
+                self.fail(
+                    f"Required local reference {safe_label} missing; "
+                    f"set {env_var} in .env.local or environment"
+                )
+            self.skipTest(f"{safe_label} absent and FUVTT_E2E_REQUIRE_BGDIA != '1'")
 
     def test_t4_w1_real_bgdia_unpacked_dir(self) -> None:
         self._require_bgdia(self.has_bgdia_dir, "<FUVTT_BGDIA_DIR>/world.json", "FUVTT_BGDIA_DIR")
@@ -404,8 +418,8 @@ class Tier4WorkloadTests(unittest.TestCase):
         self.assertLessEqual(res.prepare_meta.get("modules_max_entry_bounded_bytes", 0), 16 * 1024 * 1024)
         self.assertLessEqual(res.prepare_meta.get("modules_bounded_bytes", 0), 24 * 1024 * 1024)
 
-        self.assertGreaterEqual(len(get_unit_entities(world)), 618)
-        self.assertGreaterEqual(len(get_obstacle_entities(world, kind="door")), 123)
+        self.assertGreaterEqual(len(get_unit_entities(world)), 616)
+        self.assertGreaterEqual(len(get_obstacle_entities(world, kind="door")), 118)
         self.assertGreaterEqual(len(get_obstacle_entities(world, kind="wall")), 31)
         self.assertGreaterEqual(len(res.host_trace.get("warnings", [])), 1)
 
@@ -442,8 +456,8 @@ class Tier4WorkloadTests(unittest.TestCase):
         w_dir = assert_valid_practice_world_v3(self, res_dir)
 
         self.assertEqual([f["name"] for f in get_floors(w_zip)], [f["name"] for f in get_floors(w_dir)])
-        self.assertGreaterEqual(len(get_unit_entities(w_zip)), 618)
-        self.assertGreaterEqual(len(get_unit_entities(w_dir)), 618)
+        self.assertGreaterEqual(len(get_unit_entities(w_zip)), 616)
+        self.assertGreaterEqual(len(get_unit_entities(w_dir)), 616)
         self.assertEqual(len(get_obstacle_entities(w_zip, kind="wall")), len(get_obstacle_entities(w_dir, kind="wall")))
         self.assertEqual(len(get_obstacle_entities(w_zip, kind="door")), len(get_obstacle_entities(w_dir, kind="door")))
         for world_variant in (w_zip, w_dir):

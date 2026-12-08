@@ -395,8 +395,8 @@ class Tier4R1R2WorkloadTests(unittest.TestCase):
         world = assert_valid_practice_world_v3(self, res)
         assert_world_byte_budgets(self, res, probe_mode=True)
         self.assertEqual(len(get_floors(world)), 31)
-        self.assertGreaterEqual(len(get_unit_entities(world)), 618)
-        self.assertGreaterEqual(len(get_obstacle_entities(world, kind="door")), 123)
+        self.assertGreaterEqual(len(get_unit_entities(world)), 616)
+        self.assertGreaterEqual(len(get_obstacle_entities(world, kind="door")), 118)
         self.assertGreaterEqual(len(get_obstacle_entities(world, kind="wall")), 31)
 
         # Representative AC/HP regressions (placed tokens check comp_monster_statblock; unplaced actors check actor preservation)

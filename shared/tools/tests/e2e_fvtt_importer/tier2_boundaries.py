@@ -1009,8 +1009,11 @@ class Tier2BoundaryTests(unittest.TestCase):
         res = self.batch.results["t2_f6_01"]
         world = assert_valid_practice_world_v3(self, res)
         unit_names = {u["display_name"] for u in get_unit_entities(world)}
-        self.assertIn("Mystery Cultist", unit_names)
-        self.assertIn("Stray Imp", unit_names)
+        obj_names = {e.get("display_name") for e in get_entities(world) if e.get("entity_type") == "object"}
+        self.assertNotIn("Mystery Cultist", unit_names)
+        self.assertNotIn("Stray Imp", unit_names)
+        self.assertIn("Mystery Cultist", obj_names)
+        self.assertIn("Stray Imp", obj_names)
 
     def test_t2_f6_02_npc_heavy_armor_default_vs_natural_ac(self) -> None:
         res = self.batch.results["t2_f6_02"]

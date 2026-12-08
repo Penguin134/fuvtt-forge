@@ -618,7 +618,7 @@ class Tier1FeatureTests(unittest.TestCase):
         self.assertEqual(data["scope"], "session")
         self.assertEqual(data["id"], "fvtt_world_importer")
         self.assertEqual(data["entry"], "entry.gd")
-        self.assertEqual(data["import_extensions"], ["zip", "json"])
+        self.assertEqual(data["import_extensions"], ["zip", "rar", "7z", "tar", "gz", "json", "db"])
         by_id = {s["id"]: s for s in data["settings"]}
         self.assertEqual(
             set(by_id.keys()),

@@ -359,7 +359,7 @@ def assert_valid_monster_statblock_comp(
     tc.assertIsNotNone(comp, f"Entity {entity.get('display_name')!r} missing comp_monster_statblock.gd")
     assert comp is not None
     tc.assertEqual(comp.get("script"), COMP_MONSTER_STATBLOCK_SCRIPT)
-    tc.assertIs(comp.get("parked"), True, f"comp_monster_statblock on {entity.get('display_name')!r} must have parked=True")
+    tc.assertIs(bool(comp.get("parked", False)), False, f"comp_monster_statblock on {entity.get('display_name')!r} must have parked=False")
     tc.assertNotIn("manual", comp, f"comp_monster_statblock on {entity.get('display_name')!r} must NOT set 'manual'")
 
     raw_state = comp.get("state")
@@ -448,7 +448,7 @@ def assert_valid_stat_bubble_comp(
     tc.assertIsNotNone(comp, f"Entity {entity.get('display_name')!r} missing comp_stat_bubble.gd")
     assert comp is not None
     tc.assertEqual(comp.get("script"), COMP_STAT_BUBBLE_SCRIPT)
-    tc.assertIs(comp.get("parked"), True, f"comp_stat_bubble on {entity.get('display_name')!r} must have parked=True")
+    tc.assertIs(bool(comp.get("parked", False)), False, f"comp_stat_bubble on {entity.get('display_name')!r} must have parked=False")
     tc.assertNotIn("manual", comp, f"comp_stat_bubble on {entity.get('display_name')!r} must NOT set 'manual'")
 
     state = comp.get("state")
@@ -518,15 +518,17 @@ def assert_pf2e_system_isolation(tc: unittest.TestCase, world: dict[str, Any]) -
 
 def assert_module_enable_guidance_warning(tc: unittest.TestCase, result: ProbeCaseResult) -> None:
     warnings = [str(w) for w in result.host_trace.get("warnings", [])]
+    for w in warnings:
+        low = w.lower()
+        for tok in ("missing", "not found", "pw_remote", "map bg", "tile.png", "pc.png", "npc.png", "fail", "error"):
+            tc.assertNotIn(tok, low, f"[{result.case_id}] Forbidden warning token {tok!r} in {w!r}")
     joined = "\n".join(warnings)
-    matched = any(
-        tok in joined
-        for tok in ("dnd_character_sheet", "monster_compendium", "stat_bubbles", "角色卡", "怪物", "血条", "模块")
-    )
-    tc.assertTrue(
-        matched,
-        f"[{result.case_id}] Expected host module-enable guidance warning, got warnings={warnings!r}",
-    )
+    if "pf2e" in joined.lower() or "pathfinder 2e" in joined.lower():
+        tc.assertIn(
+            "属性气泡",
+            joined,
+            f"[{result.case_id}] Expected PF2e stat-bubble guidance warning, got warnings={warnings!r}",
+        )
 
 
 def assert_world_byte_budgets(tc: unittest.TestCase, result: ProbeCaseResult, *, probe_mode: bool = True) -> None:

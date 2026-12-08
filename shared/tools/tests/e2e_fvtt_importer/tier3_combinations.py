@@ -186,10 +186,15 @@ class Tier3CombinationTests(unittest.TestCase):
         ins = assert_valid_inspect_ok(self, res, self.sample_paths[cid])
         self.assertGreater(ins["decoded_bytes"], 0, f"{cid}: expected decoded_bytes > 0")
         self.assertGreaterEqual(ins["counts"]["records"], 5, f"{cid}: expected >= 5 FVTT source records")
-        self.assertGreaterEqual(
+        expected_images = (
+            ((3 if feat == "full" else 1) if imp_sc else 0)
+            + (1 if imp_ch else 0)
+            + ((2 if (feat == "full" and skip_miss) else 1) if imp_mo else 0)
+        )
+        self.assertEqual(
             ins["counts"]["images"],
-            5 if feat == "full" else 3,
-            f"{cid}: expected pre-filter unique image refs in inspect_import.counts",
+            expected_images,
+            f"{cid}: expected U-1 toggle-filtered unique image refs in inspect_import.counts",
         )
         if feat == "full":
             self.assertGreaterEqual(ins["counts"]["walls"], 1, f"{cid}: expected >= 1 wall in full scene")
