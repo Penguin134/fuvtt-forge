@@ -30,6 +30,8 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import fuvtt_cli  # noqa: E402
+import sync_fvtt_to_fus  # noqa: E402
+from sync_fvtt_to_fus import SyncUpstreamError, run_sync as run_upstream_sync  # noqa: E402
 from fuvtt_devtools.client_inspector import (  # noqa: E402
     CONTRACT_WATCH_FILES,
     GIT_PRACTICE_WATCH_FILES,
@@ -71,7 +73,7 @@ from fuvtt_devtools.host_verifier import (  # noqa: E402
     prepare_probe_workspace,
     verify_mod_with_host,
 )
-from fuvtt_devtools.packager import PackageError, build_mod, bump_patch_version  # noqa: E402
+from fuvtt_devtools.packager import PackageError, build_mod, bump_patch_version, compute_file_sha256  # noqa: E402
 from fuvtt_devtools.scaffold import ScaffoldError, scaffold_mod  # noqa: E402
 from fuvtt_devtools.validator import (  # noqa: E402
     MAX_MANIFEST_BYTES,
@@ -2041,6 +2043,349 @@ func prepare_import(_path: String, _options: Dictionary, _host: RefCounted) -> D
         self.assertIn("--wid", seen_cmds[0])
         self.assertTrue(any(a.startswith("--ui-screenshot=") for a in seen_cmds[0]))
         self.assertIsNotNone(wid_res.ui_screenshot_path)
+
+
+class M4LocalizationAndFupTests(BaseDevtoolsTestCase):
+    def test_localization_validator_accepts_four_locales_and_plurals(self) -> None:
+        res = scaffold_mod("loc-ok", config=self.cfg, import_extensions=["zip"])
+        manifest = json.loads(res.manifest_path.read_text(encoding="utf-8"))
+        manifest["localization"] = {
+            "default_locale": "zh_CN",
+            "messages": {
+                "zh_CN": {
+                    "plugin.name": "测试插件",
+                    "item.count": {"one": "{count} 个", "other": "{count} 个"},
+                },
+                "en": {
+                    "plugin.name": "Test Plugin",
+                    "item.count": {"one": "{count} item", "other": "{count} items"},
+                },
+                "es": {
+                    "plugin.name": "Complemento de prueba",
+                    "item.count": {"one": "{count} elemento", "other": "{count} elementos"},
+                },
+                "zh_TW": {
+                    "plugin.name": "測試外掛",
+                    "item.count": {"one": "{count} 個", "other": "{count} 個"},
+                },
+            },
+        }
+        res.manifest_path.write_bytes((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+        rep = validate_mod_dir(res.target_dir, mod_name="loc-ok", sdk_dir=self.cfg.sdk_dir)
+        self.assertTrue(rep.ok, msg=str(rep.errors))
+
+    def test_localization_validator_rejects_invalid_locales_keys_empty_and_values(self) -> None:
+        res = scaffold_mod("loc-bad", config=self.cfg, import_extensions=["zip"])
+        base_manifest = json.loads(res.manifest_path.read_text(encoding="utf-8"))
+
+        bad_cases = [
+            [],
+            {},
+            {"default_locale": "BAD_LOCALE_TOO_LONG_12345", "messages": {"en": {"plugin.name": "X"}}},
+            {"default_locale": "zh_CN", "messages": {}},
+            {"default_locale": "zh_CN", "messages": {"en": {}}},
+            {"default_locale": "zh_CN", "messages": {"bad_locale!": {"plugin.name": "X"}}},
+            {"default_locale": "zh_CN", "messages": {"zh_CN": {"plugin.name": "A"}, "zh-CN": {"plugin.name": "B"}}},
+            {"default_locale": "zh_CN", "messages": {"en": {".leading_dot": "X"}}},
+            {"default_locale": "zh_CN", "messages": {"en": {"plugin.name": ""}}},
+            {"default_locale": "zh_CN", "messages": {"en": {"plugin.name": "x" * 8193}}},
+            {"default_locale": "zh_CN", "messages": {"en": {"item.count": {"one": "1", "other": "n", "zero": "0"}}}},
+        ]
+        for bad_loc in bad_cases:
+            manifest = dict(base_manifest)
+            manifest["localization"] = bad_loc
+            res.manifest_path.write_bytes((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            rep = validate_mod_dir(res.target_dir, mod_name="loc-bad", sdk_dir=self.cfg.sdk_dir)
+            self.assertFalse(rep.ok, msg=f"Expected rejection for localization={bad_loc!r}")
+            self.assertTrue(
+                any("invalid_plugin_localization" in err for err in rep.errors),
+                msg=f"Missing invalid_plugin_localization for {bad_loc!r}: {rep.errors}",
+            )
+
+    def test_packager_emits_byte_identical_fup_and_supports_no_fup_flag(self) -> None:
+        res = scaffold_mod("fup-demo", config=self.cfg, import_extensions=["zip"])
+        art = build_mod("fup-demo", config=self.cfg)
+
+        self.assertIsNotNone(art.fup_path)
+        assert art.fup_path is not None
+        self.assertTrue(art.zip_path.is_file())
+        self.assertTrue(art.fup_path.is_file())
+        self.assertEqual(art.fup_path.name, "fup-demo.fup")
+        self.assertEqual(compute_file_sha256(art.fup_path), art.sha256)
+        self.assertEqual(compute_file_sha256(art.zip_path), art.sha256)
+        self.assertEqual(art.zip_path.read_bytes(), art.fup_path.read_bytes())
+        self.assertEqual(validate_zip_archive(art.fup_path), [])
+
+        bm = json.loads(art.manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(bm.get("fup_filename"), "fup-demo.fup")
+        self.assertEqual(bm.get("zip_filename"), "fup-demo.zip")
+        self.assertEqual(bm.get("sha256"), art.sha256)
+
+        # CLI --no-fup suppresses .fup and removes stale .fup
+        rc_no_fup = fuvtt_cli.main(["build", "fup-demo", "--no-fup"], config=self.cfg)
+        self.assertEqual(rc_no_fup, 0)
+        self.assertTrue(art.zip_path.is_file())
+        self.assertFalse(art.fup_path.exists())
+        bm_no_fup = json.loads(art.manifest_path.read_text(encoding="utf-8"))
+        self.assertIsNone(bm_no_fup.get("fup_filename"))
+
+        # CLI --emit-fup re-emits .fup
+        rc_emit = fuvtt_cli.main(["build", "fup-demo", "--emit-fup"], config=self.cfg)
+        self.assertEqual(rc_emit, 0)
+        self.assertTrue(art.fup_path.is_file())
+        self.assertEqual(compute_file_sha256(art.fup_path), compute_file_sha256(art.zip_path))
+
+
+class SyncUpstreamTests(BaseDevtoolsTestCase):
+    def _setup_mock_fus_repos_and_archive(self) -> tuple[WorkspaceConfig, Path, Path, Path, str]:
+        fake_fus_dev = self.case_dir / "FakeFusDev"
+        self.fake_fus_repo.mkdir(parents=True, exist_ok=True)
+        fake_fus_dev.mkdir(parents=True, exist_ok=True)
+
+        # Initialize fake_fus_dev as a real git repo on branch `ansur-dev`
+        subprocess.run(["git", "-C", str(fake_fus_dev), "init", "-q", "-b", "ansur-dev"], check=True)
+        subprocess.run(["git", "-C", str(fake_fus_dev), "config", "user.email", "test@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(fake_fus_dev), "config", "user.name", "TestBot"], check=True)
+        subprocess.run(["git", "-C", str(fake_fus_dev), "config", "core.autocrlf", "false"], check=True)
+
+        (fake_fus_dev / "project.godot").write_bytes(b'[application]\nconfig/name="FuVTT"\nconfig/version="0.0.92"\n')
+        (fake_fus_dev / "scenes" / "app").mkdir(parents=True, exist_ok=True)
+        (fake_fus_dev / "scenes" / "app" / "export_identity.gd").write_bytes(
+            (
+                "extends Node\n"
+                "func _check_bundled(session_plugins: Node) -> bool:\n"
+                "\treturn session_plugins.rows.any(func(r: Dictionary) -> bool: "
+                'return str(r.get("id", "")) == "fvtt_world_importer" and bool(r.get("enabled", false)) '
+                'and str((r.get("manifest", {}) as Dictionary).get("version", "")) == "0.3.3")\n'
+            ).encode("utf-8")
+        )
+        (fake_fus_dev / "tests").mkdir(parents=True, exist_ok=True)
+        (fake_fus_dev / "tests" / "check_v070_fvtt_and_doors.gd").write_bytes(
+            (
+                "extends SceneTree\n"
+                "func _build_downgraded(txt: String, ver: String) -> String:\n"
+                "\treturn txt.replace('\"version\": \"0.3.3\"', '\"version\": \"' + ver + '\"')\n"
+                "# 1. Bundled FVTT v0.3.3 seeding\n"
+                'var fvtt_ver := "0.3.3"\n'
+                'var msg1 := "Steam 模式自动内置 fvtt_world_importer 0.3.3"\n'
+                'var msg2 := upg_ver == "0.3.3"\n'
+                'var msg3 := "升级至 0.3.3 并保留设置"\n'
+                "# 2. Import synthetic FVTT world via installed 0.3.3 plugin\n"
+                'var msg4 := "FVTT 0.3.3 成功导入测试世界"\n'
+            ).encode("utf-8")
+        )
+        (fake_fus_dev / "tools").mkdir(parents=True, exist_ok=True)
+        (fake_fus_dev / "tools" / "update-ui-translations.py").write_bytes(
+            (
+                "import sys\n"
+                "if '--audit' in sys.argv:\n"
+                "    print('Unreviewed Chinese literals: 0')\n"
+                "else:\n"
+                "    print('Reviewed UI: 10; errors: 0')\n"
+                "sys.exit(0)\n"
+            ).encode("utf-8")
+        )
+        pkg_dir = fake_fus_dev / "plugin_packages" / "fvtt_world_importer"
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        (pkg_dir / "plugin.json").write_bytes(b'{"id": "fvtt_world_importer", "version": "0.3.3"}\n')
+        (pkg_dir / "stale_old.gd").write_bytes(b"extends RefCounted\n")
+        (fake_fus_dev / "plugin_packages" / "fvtt-world-importer.zip").write_bytes(b"old-zip")
+
+        subprocess.run(["git", "-C", str(fake_fus_dev), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(fake_fus_dev), "commit", "-q", "-m", "init ansur-dev"], check=True)
+
+        # Build mock fvtt-world-importer v0.4.0 and archive it
+        res = scaffold_mod("fvtt-world-importer", config=self.cfg, import_extensions=["zip", "7z"])
+        manifest = json.loads(res.manifest_path.read_text(encoding="utf-8"))
+        manifest["version"] = "0.4.0"
+        res.manifest_path.write_bytes((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        art = build_mod("fvtt-world-importer", config=self.cfg)
+        assert art.fup_path is not None
+
+        archive_dir = self.cfg.build_dir / "archive" / "fvtt-world-importer-v0.4.0"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(art.zip_path, archive_dir / "fvtt-world-importer.zip")
+        shutil.copyfile(art.fup_path, archive_dir / "fvtt-world-importer.fup")
+        shutil.copyfile(art.manifest_path, archive_dir / "build-manifest.json")
+
+        sync_cfg = load_config(
+            self.ws_root,
+            env_file=self.env_file,
+            environ={
+                "FUS_REPO_DIR": str(self.fake_fus_repo),
+                "FUS_DEV_DIR": str(fake_fus_dev),
+            },
+        )
+        return sync_cfg, self.fake_fus_repo, fake_fus_dev, archive_dir, art.sha256
+
+    def test_sync_upstream_guards_reject_path_overlap_live_build_dirty_sha_crlf_and_literal(self) -> None:
+        sync_cfg, fake_repo, fake_dev, archive_dir, sha = self._setup_mock_fus_repos_and_archive()
+
+        # 1. Path isolation guard (FUS_DEV_DIR == FUS_REPO_DIR)
+        same_cfg = load_config(
+            self.ws_root,
+            env_file=self.env_file,
+            environ={"FUS_REPO_DIR": str(fake_dev), "FUS_DEV_DIR": str(fake_dev)},
+        )
+        with self.assertRaises(SyncUpstreamError):
+            run_upstream_sync(
+                expected_sha256=sha,
+                source=archive_dir,
+                config=same_cfg,
+            )
+
+        # 2. Live build/<mod> directory refused by default
+        with self.assertRaises(SyncUpstreamError):
+            run_upstream_sync(
+                expected_sha256=sha,
+                source=sync_cfg.build_dir / "fvtt-world-importer",
+                config=sync_cfg,
+            )
+
+        # 3. Dirty worktree guard
+        dirty_file = fake_dev / "dirty_note.txt"
+        dirty_file.write_bytes(b"uncommitted\n")
+        with self.assertRaises(SyncUpstreamError):
+            run_upstream_sync(
+                expected_sha256=sha,
+                source=archive_dir,
+                config=sync_cfg,
+            )
+        dirty_file.unlink()
+
+        # 4. SHA-256 mismatch rejection
+        with self.assertRaises(SyncUpstreamError):
+            run_upstream_sync(
+                expected_sha256="0" * 64,
+                source=archive_dir,
+                config=sync_cfg,
+            )
+
+        bad_fup_dir = self.case_dir / "bad_fup_archive"
+        shutil.copytree(archive_dir, bad_fup_dir)
+        (bad_fup_dir / "fvtt-world-importer.fup").write_bytes(b"tampered")
+        with self.assertRaises(SyncUpstreamError):
+            run_upstream_sync(
+                expected_sha256=sha,
+                source=bad_fup_dir,
+                config=sync_cfg,
+            )
+
+        # 5. CRLF rejection inside zip text entries
+        crlf_dir = self.case_dir / "crlf_archive"
+        shutil.copytree(archive_dir, crlf_dir)
+        crlf_zip = crlf_dir / "fvtt-world-importer.zip"
+        with zipfile.ZipFile(crlf_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("plugin.json", '{"id": "fvtt_world_importer", "version": "0.4.0"}\n')
+            zf.writestr("entry.gd", "extends RefCounted\r\n")
+        shutil.copyfile(crlf_zip, crlf_dir / "fvtt-world-importer.fup")
+        crlf_sha = compute_file_sha256(crlf_zip)
+        bm = json.loads((crlf_dir / "build-manifest.json").read_text(encoding="utf-8"))
+        bm["sha256"] = crlf_sha
+        (crlf_dir / "build-manifest.json").write_text(json.dumps(bm), encoding="utf-8")
+        with self.assertRaises(SyncUpstreamError) as cm_crlf:
+            run_upstream_sync(expected_sha256=crlf_sha, source=crlf_dir, config=sync_cfg)
+        self.assertIn("CRLF", str(cm_crlf.exception))
+
+        # 6. Version literal guard (no space after colon in `"version":"0.4.0"`)
+        lit_dir = self.case_dir / "lit_archive"
+        shutil.copytree(archive_dir, lit_dir)
+        lit_zip = lit_dir / "fvtt-world-importer.zip"
+        with zipfile.ZipFile(lit_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("plugin.json", '{"id":"fvtt_world_importer","version":"0.4.0"}\n')
+            zf.writestr("entry.gd", "extends RefCounted\n")
+        shutil.copyfile(lit_zip, lit_dir / "fvtt-world-importer.fup")
+        lit_sha = compute_file_sha256(lit_zip)
+        bm_lit = json.loads((lit_dir / "build-manifest.json").read_text(encoding="utf-8"))
+        bm_lit["sha256"] = lit_sha
+        (lit_dir / "build-manifest.json").write_text(json.dumps(bm_lit), encoding="utf-8")
+        with self.assertRaises(SyncUpstreamError) as cm_lit:
+            run_upstream_sync(expected_sha256=lit_sha, source=lit_dir, config=sync_cfg)
+        self.assertIn('"version": "0.4.0"', str(cm_lit.exception))
+        self.assertEqual(list(fake_repo.iterdir()), [])
+
+    def test_sync_upstream_precheck_and_s1_sync_cli_roundtrip(self) -> None:
+        sync_cfg, _fake_repo, fake_dev, archive_dir, sha = self._setup_mock_fus_repos_and_archive()
+        precheck_seen: list[tuple[str, str]] = []
+
+        def _mock_precheck_runner(dev_dir: Path, _cfg: WorkspaceConfig, _godot_bin: Path | str | None, ver: str) -> None:
+            branch = subprocess.check_output(
+                ["git", "-C", str(dev_dir), "rev-parse", "--abbrev-ref", "HEAD"],
+                text=True,
+            ).strip()
+            precheck_seen.append((branch, ver))
+            self.assertEqual(branch, f"precheck/fvtt-{ver}")
+            self.assertEqual(compute_file_sha256(dev_dir / "plugin_packages" / "fvtt-world-importer.zip"), sha)
+            self.assertFalse((dev_dir / "plugin_packages" / "fvtt_world_importer" / "stale_old.gd").exists())
+
+        receipt_pc = run_upstream_sync(
+            expected_sha256=sha,
+            source=archive_dir,
+            precheck=True,
+            config=sync_cfg,
+            precheck_test_runner=_mock_precheck_runner,
+        )
+        self.assertEqual(receipt_pc.mode, "precheck")
+        self.assertTrue(receipt_pc.precheck_cleaned)
+        self.assertEqual(precheck_seen, [("precheck/fvtt-0.4.0", "0.4.0")])
+
+        # After precheck, ansur-dev must be restored and completely clean with original 0.3.3 files
+        post_branch = subprocess.check_output(
+            ["git", "-C", str(fake_dev), "rev-parse", "--abbrev-ref", "HEAD"],
+            text=True,
+        ).strip()
+        self.assertEqual(post_branch, "ansur-dev")
+        self.assertEqual(
+            subprocess.check_output(["git", "-C", str(fake_dev), "status", "--porcelain"], text=True).strip(),
+            "",
+        )
+        branches = subprocess.check_output(["git", "-C", str(fake_dev), "branch"], text=True)
+        self.assertNotIn("precheck/fvtt-0.4.0", branches)
+        self.assertTrue((fake_dev / "plugin_packages" / "fvtt_world_importer" / "stale_old.gd").is_file())
+        self.assertIn('"0.3.3"', (fake_dev / "scenes" / "app" / "export_identity.gd").read_text(encoding="utf-8"))
+
+        # Now run S1 sync via fuvtt_cli.py `sync-upstream`
+        rc = fuvtt_cli.main(
+            [
+                "sync-upstream",
+                "--mod",
+                "fvtt-world-importer",
+                "--expected-version",
+                "0.4.0",
+                "--expected-sha256",
+                sha,
+                "--source",
+                str(archive_dir),
+            ],
+            config=sync_cfg,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(compute_file_sha256(fake_dev / "plugin_packages" / "fvtt-world-importer.zip"), sha)
+        self.assertFalse((fake_dev / "plugin_packages" / "fvtt_world_importer" / "stale_old.gd").exists())
+        exp_id_text = (fake_dev / "scenes" / "app" / "export_identity.gd").read_text(encoding="utf-8")
+        self.assertNotIn("0.3.3", exp_id_text)
+        self.assertIn('"0.4.0"', exp_id_text)
+        v070_text = (fake_dev / "tests" / "check_v070_fvtt_and_doors.gd").read_text(encoding="utf-8")
+        self.assertNotIn("0.3.3", v070_text)
+        self.assertEqual(v070_text.count("0.4.0"), 8)
+
+        # Verify Git index parity directly
+        idx_zip = subprocess.check_output(
+            ["git", "-C", str(fake_dev), "show", ":plugin_packages/fvtt-world-importer.zip"]
+        )
+        self.assertEqual(hashlib.sha256(idx_zip).hexdigest(), sha)
+
+        # Idempotent re-run after committing S1
+        subprocess.run(["git", "-C", str(fake_dev), "commit", "-q", "-m", "chore(plugins): sync 0.4.0"], check=True)
+        receipt_idem = run_upstream_sync(
+            expected_sha256=sha,
+            source=archive_dir,
+            config=sync_cfg,
+        )
+        self.assertEqual(receipt_idem.export_identity_replacements, 1)
+        self.assertEqual(receipt_idem.v070_test_replacements, 8)
+        self.assertEqual(receipt_idem.changed_files, [])
 
 
 if __name__ == "__main__":

@@ -30,6 +30,11 @@ from fuvtt_devtools.packager import PackageError, build_mods  # noqa: E402
 from fuvtt_devtools.scaffold import ScaffoldError, scaffold_mod  # noqa: E402
 from fuvtt_devtools.validator import ValidationError, validate_mods  # noqa: E402
 from fuvtt_devtools.win32_wid_host import Win32WidError  # noqa: E402
+from sync_fvtt_to_fus import (  # noqa: E402
+    SyncUpstreamError,
+    format_receipt as format_upstream_sync_receipt,
+    run_sync as run_upstream_sync,
+)
 
 
 def _configure_utf8_stdio() -> None:
@@ -105,6 +110,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_build.add_argument("--no-sdk", action="store_true", help="不自动内嵌 shared/sdk/fu_sdk 或 fu_runtime")
     p_build.add_argument("--godot-bin", dest="godot_bin", help="显式指定 Godot 控制台可执行文件路径（用于 .fup/.pck 打包）")
+    fup_group = p_build.add_mutually_exclusive_group()
+    fup_group.add_argument(
+        "--emit-fup",
+        dest="emit_fup",
+        action="store_const",
+        const=True,
+        default=None,
+        help="为 fus.session-plugin.v1 额外输出逐字节一致的 <mod-name>.fup（默认已开启）",
+    )
+    fup_group.add_argument(
+        "--no-fup",
+        dest="emit_fup",
+        action="store_const",
+        const=False,
+        help="禁用为 fus.session-plugin.v1 额外输出 <mod-name>.fup",
+    )
 
     # 4. sync
     p_sync = subparsers.add_parser("sync", help="离线内容寻址部署并无损合并更新客户端 registry.json（含 file_hashes/settings）")
@@ -169,6 +190,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="启用 Windows 隐藏宿主窗口 (--wid) 真实渲染校验，挂载宿主主题并输出 PNG 截图证据",
     )
     p_ver.add_argument("--timeout", type=int, default=120, help="单个插件无头校验超时秒数（默认 120）")
+
+    # 8. sync-upstream
+    p_up = subparsers.add_parser(
+        "sync-upstream",
+        help="将已归档的确定性插件产物单向同步至可写 <FUS_DEV_DIR>（支持 --precheck 临时分支预检）",
+    )
+    p_up.add_argument("--mod", default="fvtt-world-importer", help="插件目录名（默认 fvtt-world-importer）")
+    p_up.add_argument("--expected-version", default="0.4.0", help="期望版本号（默认 0.4.0）")
+    p_up.add_argument("--expected-sha256", required=True, help="期望归档 SHA-256（64 位十六进制）")
+    p_up.add_argument("--source", required=True, help="已归档产物目录（含 .zip、.fup、build-manifest.json）")
+    p_up.add_argument("--precheck", action="store_true", help="在临时分支同步并运行 FUS 5 项消费者测试后清理回滚")
+    p_up.add_argument("--allow-dirty", action="store_true", help="允许 <FUS_DEV_DIR> 存在未提交改动")
+    p_up.add_argument("--allow-live-build", action="store_true", help="允许直接从 build/<mod> 目录同步")
+    p_up.add_argument("--no-tests", action="store_true", help="在 --precheck 模式下跳过执行 FUS 测试")
+    p_up.add_argument("--godot-bin", dest="godot_bin", help="显式指定 Godot 控制台可执行文件路径")
 
     return parser
 
@@ -251,6 +287,7 @@ def main(
                 bump_dev=args.bump_dev,
                 no_sdk=args.no_sdk,
                 godot_bin=args.godot_bin,
+                emit_fup=args.emit_fup,
             )
             if not artifacts:
                 print("[WARN] 未找到可构建的插件。")
@@ -269,6 +306,9 @@ def main(
                     f"(schema={art.schema}, id={art.plugin_id}, v{art.version}, "
                     f"{art.zip_size_bytes} B, files={len(art.files)}, {sdk_tag})"
                 )
+                if art.fup_path is not None and art.fup_path != art.zip_path:
+                    rel_fup = art.fup_path.relative_to(cfg.workspace_root).as_posix()
+                    print(f"  FUP:     {rel_fup}")
                 print(f"  SHA-256: {art.sha256}")
             return 0
 
@@ -394,6 +434,22 @@ def main(
                         print(f"  [LOG]   {cfg.redact_path(lerr)}")
             return 1 if any_failed else 0
 
+        if args.command == "sync-upstream":
+            receipt = run_upstream_sync(
+                mod_name=args.mod,
+                expected_version=args.expected_version,
+                expected_sha256=args.expected_sha256,
+                source=args.source,
+                precheck=args.precheck,
+                allow_dirty=args.allow_dirty,
+                allow_live_build=args.allow_live_build,
+                no_tests=args.no_tests,
+                godot_bin=args.godot_bin,
+                config=cfg,
+            )
+            print(format_upstream_sync_receipt(receipt))
+            return 0
+
         parser.error(f"未知子命令：{args.command}")
         return 2
 
@@ -406,6 +462,7 @@ def main(
         PckFormatError,
         HostVerifyError,
         Win32WidError,
+        SyncUpstreamError,
         FileNotFoundError,
     ) as exc:
         msg = active_cfg.redact_path(str(exc)) if active_cfg is not None else str(exc)

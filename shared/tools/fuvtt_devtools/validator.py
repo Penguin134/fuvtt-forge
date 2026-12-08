@@ -48,6 +48,9 @@ MAX_IMPORT_EXTENSIONS = 8                   # import_extensions <= 8 items
 MAX_MODULES_COUNT = 16                      # modules array 1..16 items
 MAX_MODULE_ID_LENGTH = 128                  # module.id <= 128 chars
 MAX_MODULE_RELATIONS = 32                   # requires/conflicts/suppresses <= 32 items
+MAX_LOCALES_COUNT = 64                      # localization.{files,messages,assets} <= 64 locales
+MAX_LOCALIZATION_ENTRIES = 12000            # total localization entries <= 12000
+MAX_LOCALIZATION_TEXT_LENGTH = 8192         # localization string length 1..8192
 
 PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}\Z")
 MODULE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}(?:\.[a-z0-9_]{1,63})*\Z")
@@ -56,6 +59,10 @@ ENTRY_REL_RE = re.compile(r"^[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.gd\Z")
 IMPORT_EXT_RE = re.compile(r"^[a-z0-9]{1,12}\Z")
 PACK_FILE_RE = re.compile(r"^[a-zA-Z0-9_.-]+\.pck\Z")
 SHA256SUMS_LINE_RE = re.compile(r"^([a-fA-F0-9]{64})  (.+)\Z")
+LOCALE_CODE_RE = re.compile(r"^[a-z]{2,3}(?:[_-][A-Za-z0-9]{2,8}){0,2}\Z")
+MESSAGE_KEY_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,191}\Z")
+LOCALE_FILE_RE = re.compile(r"^locales/(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_-]+\.json\Z")
+LOCALE_MEDIA_RE = re.compile(r"^locales/(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_-]+\.(?:png|jpg|jpeg|webp|ogg|wav|mp3)\Z")
 
 EXTENDS_REFCOUNTED_RE = re.compile(r"(?m)^\s*extends\s+RefCounted\b")
 FUNC_INSPECT_RE = re.compile(r"(?m)^\s*func\s+inspect_import\s*\(")
@@ -706,6 +713,131 @@ def _validate_settings_array(settings: Any, errors: list[str]) -> None:
             )
 
 
+def _is_valid_loc_text(val: Any) -> bool:
+    return isinstance(val, str) and 1 <= len(val) <= MAX_LOCALIZATION_TEXT_LENGTH
+
+
+def _validate_localization_block(manifest: dict[str, Any], errors: list[str]) -> None:
+    """Validate optional `localization` block matching `PluginPackageLocalization.cs:11-81`."""
+    if "localization" not in manifest or manifest["localization"] is None:
+        return
+
+    catalog = manifest["localization"]
+    if not isinstance(catalog, dict):
+        errors.append("[plugin.json] localization 必须为对象字典 (invalid_plugin_localization)。")
+        return
+
+    default_locale = catalog.get("default_locale")
+    if not isinstance(default_locale, str) or not LOCALE_CODE_RE.match(default_locale):
+        errors.append(
+            "[plugin.json] localization.default_locale 必须匹配宿主正则 "
+            f"'^[a-z]{{2,3}}(?:[_-][A-Za-z0-9]{{2,8}}){{0,2}}$'，当前值：{default_locale!r} (invalid_plugin_localization)。"
+        )
+
+    if "files" in catalog:
+        files_obj = catalog["files"]
+        if not isinstance(files_obj, dict) or not (1 <= len(files_obj) <= MAX_LOCALES_COUNT):
+            errors.append(
+                f"[plugin.json] localization.files 必须为 1..{MAX_LOCALES_COUNT} 项的对象字典 (invalid_plugin_locale_files)。"
+            )
+        else:
+            seen_file_locales: set[str] = set()
+            seen_file_paths: set[str] = set()
+            for loc_key, rel_val in files_obj.items():
+                if not isinstance(loc_key, str) or not LOCALE_CODE_RE.match(loc_key):
+                    errors.append(
+                        f"[plugin.json] localization.files 语言键 {loc_key!r} 非法 (invalid_plugin_locale_files)。"
+                    )
+                    continue
+                norm_loc = loc_key.replace("-", "_").lower()
+                if norm_loc in seen_file_locales:
+                    errors.append(
+                        f"[plugin.json] localization.files 存在重复语言 '{loc_key}' (invalid_plugin_locale_files)。"
+                    )
+                else:
+                    seen_file_locales.add(norm_loc)
+                if (
+                    not _is_valid_loc_text(rel_val)
+                    or not LOCALE_FILE_RE.match(rel_val)
+                    or rel_val.lower() in seen_file_paths
+                ):
+                    errors.append(
+                        f"[plugin.json] localization.files[{loc_key!r}] 路径 {rel_val!r} 非法或重复 (invalid_plugin_locale_files)。"
+                    )
+                else:
+                    seen_file_paths.add(rel_val.lower())
+
+    entries = 0
+    exceeded_entries = False
+    for section in ("messages", "assets"):
+        if section not in catalog:
+            continue
+        locales = catalog[section]
+        if not isinstance(locales, dict) or len(locales) > MAX_LOCALES_COUNT:
+            errors.append(
+                f"[plugin.json] localization.{section} 必须为 ≤{MAX_LOCALES_COUNT} 个语种的对象字典 (invalid_plugin_localization)。"
+            )
+            continue
+
+        seen_locales: set[str] = set()
+        for loc_key, table in locales.items():
+            if not isinstance(loc_key, str) or not LOCALE_CODE_RE.match(loc_key):
+                errors.append(
+                    f"[plugin.json] localization.{section} 语言键 {loc_key!r} 非法 (invalid_plugin_localization)。"
+                )
+                continue
+            norm_loc = loc_key.replace("-", "_").lower()
+            if norm_loc in seen_locales:
+                errors.append(
+                    f"[plugin.json] localization.{section} 存在归一化后重复语种 '{loc_key}' (invalid_plugin_localization)。"
+                )
+                continue
+            seen_locales.add(norm_loc)
+
+            if not isinstance(table, dict):
+                errors.append(
+                    f"[plugin.json] localization.{section}.{loc_key} 必须为对象字典 (invalid_plugin_localization)。"
+                )
+                continue
+
+            for msg_key, msg_val in table.items():
+                entries += 1
+                if entries > MAX_LOCALIZATION_ENTRIES:
+                    if not exceeded_entries:
+                        errors.append(
+                            f"[plugin.json] localization 总词条数超过宿主上限 {MAX_LOCALIZATION_ENTRIES} (invalid_plugin_localization)。"
+                        )
+                        exceeded_entries = True
+                    break
+                if not isinstance(msg_key, str) or not MESSAGE_KEY_RE.match(msg_key):
+                    errors.append(
+                        f"[plugin.json] localization.{section}.{loc_key} 词条键 {msg_key!r} 非法 (invalid_plugin_localization)。"
+                    )
+                if section == "assets":
+                    if not _is_valid_loc_text(msg_val) or not LOCALE_MEDIA_RE.match(msg_val):
+                        errors.append(
+                            f"[plugin.json] localization.assets.{loc_key}.{msg_key} 媒体路径 {msg_val!r} 非法 (invalid_plugin_locale_asset)。"
+                        )
+                else:
+                    if _is_valid_loc_text(msg_val):
+                        continue
+                    if (
+                        isinstance(msg_val, dict)
+                        and len(msg_val) == 2
+                        and _is_valid_loc_text(msg_val.get("one"))
+                        and _is_valid_loc_text(msg_val.get("other"))
+                    ):
+                        continue
+                    errors.append(
+                        f"[plugin.json] localization.messages.{loc_key}.{msg_key} 值必须为 1..{MAX_LOCALIZATION_TEXT_LENGTH} 字符非空文本或 {{one, other}} 复数对象 (invalid_plugin_localization)。"
+                    )
+
+    if entries == 0 and "files" not in catalog:
+        errors.append(
+            "[plugin.json] localization 不能为空：未包含任何词条且未声明 files (invalid_plugin_localization)。"
+        )
+
+
 def _is_valid_module_id(raw_id: Any) -> bool:
     return (
         isinstance(raw_id, str)
@@ -767,6 +899,8 @@ def _validate_manifest_context(
             errors.append(
                 f"[plugin.json] description 长度 ({len(desc_val)}) 超过宿主上限 {MAX_DESCRIPTION_LENGTH} 字符 (invalid_plugin_manifest)。"
             )
+
+    _validate_localization_block(manifest, errors)
 
     if schema in INWORLD_SCHEMAS:
         host_api = manifest.get("host_api")

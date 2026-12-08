@@ -123,6 +123,7 @@ class BuildArtifact:
     pck_path: Path | None = None
     pck_sha256: str | None = None
     packed_files: list[str] = field(default_factory=list)
+    fup_path: Path | None = None
 
 
 def parse_numeric_semver(version: str) -> tuple[int, int, int]:
@@ -245,6 +246,23 @@ def _write_deterministic_archive(
     return file_hashes
 
 
+def _copy_file_atomic(src_path: Path, dst_path: Path) -> None:
+    """Atomically write an exact byte-for-byte copy of `src_path` to `dst_path`."""
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst_path.parent / f".{dst_path.name}.tmp.{os.getpid()}"
+    if tmp_path.exists():
+        tmp_path.unlink()
+    try:
+        shutil.copyfile(src_path, tmp_path)
+        try:
+            os.replace(tmp_path, dst_path)
+        except PermissionError:
+            shutil.copyfile(tmp_path, dst_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+
 def _run_pck_packer(
     *,
     godot_exe: Path,
@@ -359,6 +377,7 @@ def build_mod(
     bump_dev: bool = False,
     no_sdk: bool = False,
     godot_bin: Path | str | None = None,
+    emit_fup: bool | None = None,
 ) -> BuildArtifact:
     """Validate, stage, vendor SDK (`fu_sdk`/`fu_runtime`), and build deterministic `.zip` or `.fup`."""
     cfg = config or load_config()
@@ -441,6 +460,24 @@ def build_mod(
         sha256_hex = compute_file_sha256(zip_path)
         file_list = [posix_rel for posix_rel, _ in staged_entries]
 
+        should_emit_fup = True if emit_fup is None else bool(emit_fup)
+        fup_filename = f"{clean_name}.fup"
+        fup_path: Path | None = mod_build_root / fup_filename
+        if should_emit_fup:
+            assert fup_path is not None
+            _copy_file_atomic(zip_path, fup_path)
+            fup_sha = compute_file_sha256(fup_path)
+            zip_sha_verify = compute_file_sha256(zip_path)
+            if fup_sha != sha256_hex or zip_sha_verify != sha256_hex:
+                raise PackageError(
+                    f"构建产物 '{fup_filename}' 与 '{zip_filename}' SHA-256 校验不一致 "
+                    f"(zip={zip_sha_verify}, fup={fup_sha}, expected={sha256_hex})。"
+                )
+        else:
+            if fup_path.exists():
+                fup_path.unlink(missing_ok=True)
+            fup_path = None
+
         build_manifest_path = mod_build_root / "build-manifest.json"
         build_manifest_data: dict[str, Any] = {
             "mod_name": clean_name,
@@ -462,6 +499,8 @@ def build_mod(
             "packed_files": [],
             "file_hashes": file_hashes,
         }
+        if fup_path is not None:
+            build_manifest_data["fup_filename"] = fup_filename
         _write_json_utf8_no_bom(build_manifest_path, build_manifest_data)
 
         return BuildArtifact(
@@ -479,6 +518,7 @@ def build_mod(
             file_hashes=file_hashes,
             package_ext=".zip",
             schema=schema,
+            fup_path=fup_path,
         )
 
     # In-world build (`fus.desktop-module.v1` or `fus.plugin.v2`)
@@ -738,6 +778,7 @@ def build_mods(
     bump_dev: bool = False,
     no_sdk: bool = False,
     godot_bin: Path | str | None = None,
+    emit_fup: bool | None = None,
 ) -> list[BuildArtifact]:
     """Build one or multiple plugins."""
     cfg = config or load_config()
@@ -756,6 +797,7 @@ def build_mods(
                 bump_dev=bump_dev,
                 no_sdk=no_sdk,
                 godot_bin=godot_bin,
+                emit_fup=emit_fup,
             )
         )
     return artifacts
