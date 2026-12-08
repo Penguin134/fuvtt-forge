@@ -399,18 +399,23 @@ def _default_precheck_test_runner(
     elif cfg.godot_bin is not None:
         resolved_godot = str(cfg.godot_bin.resolve())
 
+    def _ps_quote(val: str) -> str:
+        return "'" + val.replace("'", "''") + "'"
+
+    cases_expr = "@(" + ",".join(_ps_quote(c) for c in PRECHECK_CASES) + ")"
+    ps_script = f"$ErrorActionPreference = 'Stop'; & {_ps_quote(str(run_checks_ps1))} -Case {cases_expr}"
+    if resolved_godot:
+        ps_script += f" -GodotPath {_ps_quote(resolved_godot)}"
+    ps_script += "; exit $LASTEXITCODE"
+
     ps_cmd = [
         "powershell",
         "-NoProfile",
         "-ExecutionPolicy",
         "Bypass",
-        "-File",
-        str(run_checks_ps1),
-        "-Case",
-        ",".join(PRECHECK_CASES),
+        "-Command",
+        ps_script,
     ]
-    if resolved_godot:
-        ps_cmd.extend(["-GodotPath", resolved_godot])
 
     proc = _run_subprocess(ps_cmd, cwd=fus_dev_dir, timeout=1800)
     if proc.returncode != 0:
