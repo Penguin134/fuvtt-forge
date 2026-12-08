@@ -608,27 +608,7 @@ func _init() -> void:
 	)
 
 	# ------------------------------------------------------------------
-	# 5. var_to_bytes / bytes_to_var lossless roundtrip
-	# ------------------------------------------------------------------
-	var built: Dictionary = b.build_result()
-	var encoded: PackedByteArray = var_to_bytes(built["world"])
-	var decoded: Variant = bytes_to_var(encoded)
-	var entries: Dictionary = (decoded as Dictionary).get("modules", {}).get("entries", {}) if decoded is Dictionary else {}
-	results["roundtrip_ok"] = (
-		bool(built.get("ok", false))
-		and encoded.size() > 0
-		and decoded is Dictionary
-		and entries.has("checklist")
-		and entries.has("resource_pool")
-		and entries.has("character_roster")
-		and entries.has("candidate_initiative")
-		and entries.has("dice")
-		and entries.has("campaign_time")
-		and entries.has("dnd_opportunity")
-	)
-
-	# ------------------------------------------------------------------
-	# 6. Iteration 2 Remediation Regressions
+	# 6. Iteration 2 Remediation Regressions (run before build_result() disposes b)
 	# ------------------------------------------------------------------
 	var reg := {}
 	var obj_nu_park_bp: String = b.add_object_sprite("nu_park_bp", "CrateParkBP", Vector2(700, 100), Vector2(64, 64), "")
@@ -701,13 +681,17 @@ func _init() -> void:
 
 	var ck_ret: Dictionary = ck.validate_row(ck.make_row("A", {"source": "return"}))
 	var ck_bad: Dictionary = ck.validate_row(ck.make_row("A", {"source": "bad macro"}))
-	var ck_mod_t: Dictionary = ck.validate_row(ck.make_row("A", {"source": "mod:test"}))
-	var ck_mod_e: Dictionary = ck.validate_row(ck.make_row("A", {"source": "mod:e2e"}))
+	var ck_mod_default_rej: Dictionary = ck.validate_row(ck.make_row("A", {"source": "mod:test"}))
+	var ck_mod_t: Dictionary = ck.validate_row(ck.make_row("A", {"source": "mod:test"}), true)
+	var ck_mod_e: Dictionary = ck.validate_row(ck.make_row("A", {"source": "mod:e2e"}), true)
+	var ck_multi_req_ok: Dictionary = ck.validate_macro("require s1 on entity.moved:\n\ttask.complete_once()\nrequire s2 on scene.switched:\n\ttask.complete_once()")
 	reg["checklist_narrow_source_ok"] = (
 		not bool(ck_ret.get("ok", true))
 		and not bool(ck_bad.get("ok", true))
+		and not bool(ck_mod_default_rej.get("ok", true))
 		and bool(ck_mod_t.get("ok", false))
 		and bool(ck_mod_e.get("ok", false))
+		and bool(ck_multi_req_ok.get("ok", false))
 	)
 
 	var dice_json_str: String = JSON.stringify({
@@ -869,6 +853,26 @@ func _init() -> void:
 	results["regressions"] = reg
 
 	# ------------------------------------------------------------------
+	# 5. var_to_bytes / bytes_to_var lossless roundtrip (disposes b)
+	# ------------------------------------------------------------------
+	var built: Dictionary = b.build_result()
+	var encoded: PackedByteArray = var_to_bytes(built["world"])
+	var decoded: Variant = bytes_to_var(encoded)
+	var entries: Dictionary = (decoded as Dictionary).get("modules", {}).get("entries", {}) if decoded is Dictionary else {}
+	results["roundtrip_ok"] = (
+		bool(built.get("ok", false))
+		and encoded.size() > 0
+		and decoded is Dictionary
+		and entries.has("checklist")
+		and entries.has("resource_pool")
+		and entries.has("character_roster")
+		and entries.has("candidate_initiative")
+		and entries.has("dice")
+		and entries.has("campaign_time")
+		and entries.has("dnd_opportunity")
+	)
+
+	# ------------------------------------------------------------------
 	# 7. RefCounted WeakRef cycle leak check across all 9 M3 accessors
 	# ------------------------------------------------------------------
 	_run_m3_leak_batch(sdk_scr, 2)
@@ -915,12 +919,14 @@ func _init() -> void:
 
 	var cl_t5 = wb_t5.checklist()
 	var cl_event_ok: Dictionary = cl_t5.validate_row(cl_t5.make_row("RuleRow", {"source": "on mode.changed:\n\ttask.complete_once()"}), false)
+	var cl_mod_default_rej: Dictionary = cl_t5.validate_row(cl_t5.make_row("LegacyDefault", {"source": "mod:test"}))
 	var cl_mod_strict_rej: Dictionary = cl_t5.validate_row(cl_t5.make_row("Legacy", {"source": "mod:test"}), false)
 	var cl_w_before: int = sess_t5.get_logger().get_warnings(0).size()
-	var cl_mod_compat_ok: Dictionary = cl_t5.add_row("", cl_t5.make_row("CompatRow", {"source": "mod:test"}))
+	var cl_mod_compat_ok: Dictionary = cl_t5.add_row("", cl_t5.make_row("CompatRow", {"source": "mod:test"}), true)
 	var cl_w_after: int = sess_t5.get_logger().get_warnings(0).size()
 	results["tier5_bug03_checklist_rule_source_ok"] = (
 		bool(cl_event_ok.get("ok", false))
+		and not bool(cl_mod_default_rej.get("ok", true))
 		and not bool(cl_mod_strict_rej.get("ok", true))
 		and str(cl_mod_strict_rej.get("reason", "")).contains("on <事件名>:")
 		and bool(cl_mod_compat_ok.get("ok", false))

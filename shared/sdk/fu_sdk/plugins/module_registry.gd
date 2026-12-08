@@ -1,8 +1,8 @@
 extends RefCounted
 ## Fu vtt 原生功能模块注册表与 R2 未启用检测/警告引擎
 ##
-## 收录官方 DesktopFeatureCatalog 全部 35 个目录模块（9 核心 + 26 可选）
-## 及 3 个未入正式目录的候选模块（entity_notes / music_board / module_example），
+## 收录官方 DesktopFeatureCatalog 全部 46 个目录模块（10 核心 + 36 可选，含向后兼容保留的 dnd_opportunity）
+## 及 2 个未入正式目录的候选模块（entity_notes / module_example），
 ## 提供声明式启用状态、FeatureManager 运行时快照探测、Playtest 屏蔽标识、
 ## 组件脚本反查与 R2 警告/策略执行（preserve vs skip）。
 
@@ -541,7 +541,8 @@ func _entry(
 	playtest_blocked: bool = false,
 	blocked_reason: String = "",
 	services: Array = [],
-	aliases: Array = []
+	aliases: Array = [],
+	local_only: bool = false
 ) -> Dictionary:
 	return {
 		"id": id,
@@ -558,6 +559,7 @@ func _entry(
 		"floor_content_records": floor_content_records,
 		"stateless": stateless,
 		"runtime_only": runtime_only,
+		"local_only": local_only,
 		"candidate": candidate,
 		"playtest_blocked": playtest_blocked,
 		"blocked_reason": blocked_reason,
@@ -572,7 +574,7 @@ func _build_authoritative_catalog() -> void:
 	_aliases.clear()
 	_component_to_module.clear()
 
-	# 9 个核心模块（DesktopFeatureCatalog.core_entries）
+	# 10 个核心模块（DesktopFeatureCatalog.core_entries）
 	_register(_entry(
 		"feature_networking", "联机桥接", true, true, 1, 0,
 		[], [], "res://scenes/extension/feature_networking.tscn",
@@ -618,8 +620,13 @@ func _build_authoritative_catalog() -> void:
 		["feature_edit_mode"], [], "res://scenes/extension/feature_entity_library.tscn",
 		"", [], "", false, false, false, false, "", ["entity_placement"]
 	))
+	_register(_entry(
+		"scene_box", "场景盒子", true, true, 1, 1,
+		["feature_edit_mode", "feature_layer_stack", "feature_component_sync"], [], "res://modules/scene_box/feature_scene_box.tscn",
+		"scene_box", ["res://modules/scene_box/comp_scene_box.gd", "res://scenes/candidates/scene_box/comp_scene_box.gd"], "", false, false, false, false, "", []
+	))
 
-	# 26 个可选模块（DesktopFeatureCatalog.optional_entries）
+	# 36 个可选模块（DesktopFeatureCatalog.optional_entries + 向后兼容 dnd_opportunity）
 	_register(_entry(
 		"campaign_time", "战役世界时间", false, false, 1, 1,
 		["feature_component_sync"], [], "res://modules/campaign_time/feature.tscn",
@@ -649,6 +656,11 @@ func _build_authoritative_catalog() -> void:
 		"room_chat", "聊天", false, false, 1, 4,
 		["feature_component_sync", "feature_edit_mode"], [], "res://modules/room_chat/chat.tscn",
 		"", [], "", true, true, false, false, "", []
+	))
+	_register(_entry(
+		"voice_chat", "内置游戏语音", false, false, 1, 1,
+		["feature_networking", "feature_component_sync"], [], "res://modules/voice_chat/feature_voice_chat.tscn",
+		"voice_chat", [], "", false, false, false, false, "", []
 	))
 	_register(_entry(
 		"checklist", "任务清单", false, false, 1, 1,
@@ -696,6 +708,11 @@ func _build_authoritative_catalog() -> void:
 		"", ["res://modules/backpack/comp_backpack.gd"], "", false, false, false, false, "", []
 	))
 	_register(_entry(
+		"automation_core", "自动化基座（科研）", false, false, 1, 1,
+		["feature_networking", "feature_component_sync", "feature_edit_mode"], [], "res://modules/automation_core/feature_automation_core.tscn",
+		"automation_core", ["res://modules/automation_core/comp_active_effects.gd"], "", false, false, false, false, "", ["automation_core"]
+	))
+	_register(_entry(
 		"dnd_opportunity", "D&D 角色卡与百科", false, false, 1, 8,
 		["drag_movement", "simple_fog"], [], "res://modules/dnd_opportunity/feature.tscn",
 		"dnd_opportunity", [], "", false, false, false, true, PLAYTEST_BLOCKED_REASON_V061, []
@@ -716,19 +733,19 @@ func _build_authoritative_catalog() -> void:
 		"dice", [], "", false, false, false, false, "", []
 	))
 	_register(_entry(
+		"dice_3d_fx", "3D 物理骰子表现", false, false, 1, 0,
+		[], [], "res://modules/dice_3d_fx/feature_dice_3d_fx.tscn",
+		"", [], "", true, true, false, false, "", [], [], true
+	))
+	_register(_entry(
 		"candidate_initiative", "先攻与回合", false, false, 1, 2,
 		["feature_networking", "feature_component_sync", "feature_edit_mode"], [], "res://modules/initiative/feature_initiative.tscn",
 		"candidate_initiative", ["res://scenes/candidates/initiative/components/comp_initiative.gd"], "", false, false, false, false, "", ["initiative.manual"]
 	))
 	_register(_entry(
-		"scene_box", "场景盒子", false, false, 1, 1,
-		["feature_edit_mode", "feature_layer_stack", "feature_component_sync"], [], "res://modules/scene_box/feature_scene_box.tscn",
-		"scene_box", ["res://modules/scene_box/comp_scene_box.gd", "res://scenes/candidates/scene_box/comp_scene_box.gd"], "", false, false, false, false, "", []
-	))
-	_register(_entry(
 		"entity_box", "实体收纳盒", false, false, 1, 1,
 		["feature_edit_mode", "feature_floor_system", "feature_layer_stack", "feature_component_sync"], [], "res://modules/entity_box/feature_entity_box.tscn",
-		"entity_box", [], "boxed", false, false, false, false, "", []
+		"", [], "boxed", false, false, false, false, "", []
 	))
 	_register(_entry(
 		"avg", "舞台演出", false, false, 1, 1,
@@ -736,31 +753,66 @@ func _build_authoritative_catalog() -> void:
 		"avg", [], "", false, false, false, false, "", []
 	))
 	_register(_entry(
-		"dnd_character_sheet", "D&D 角色卡", false, false, 1, 1,
-		["feature_networking", "feature_component_sync", "feature_edit_mode"], [], "res://modules/dnd_character_sheet/feature_dnd_character_sheet.tscn",
-		"dnd_character_sheet", [], "", false, false, false, false, "", []
+		"legacy_dnd_character_sheet", "D&D 角色卡 (Legacy, Obsolete)", false, false, 1, 1,
+		["feature_networking", "feature_component_sync", "feature_edit_mode"], [], "res://modules/legacy_dnd_character_sheet/feature_legacy_dnd_character_sheet.tscn",
+		"legacy_dnd_character_sheet", [], "", false, false, false, false, "[Obsolete] 旧版角色卡模块后续版本不再支持，请迁移至 L2 dnd5e", ["legacy_dnd_character_sheet"], ["dnd_character_sheet"]
 	))
 	_register(_entry(
-		"monster_compendium", "怪物图鉴", false, false, 1, 1,
-		["feature_networking", "feature_component_sync", "feature_edit_mode", "feature_entity_library"], [], "res://modules/monster_compendium/feature_monster_compendium.tscn",
-		"", ["res://modules/monster_compendium/comp_monster_statblock.gd"], "", false, false, false, false, "", []
+		"legacy_monster_compendium", "怪物图鉴 (Legacy, Obsolete)", false, false, 1, 1,
+		["feature_networking", "feature_component_sync", "feature_edit_mode", "feature_entity_library"], [], "res://modules/legacy_monster_compendium/feature_legacy_monster_compendium.tscn",
+		"legacy_monster_compendium", ["res://modules/legacy_monster_compendium/comp_legacy_monster_statblock.gd", "res://modules/monster_compendium/comp_monster_statblock.gd"], "", false, false, false, false, "[Obsolete] 旧版怪物图鉴模块后续版本不再支持，请迁移至 L2 dnd5e", ["legacy_monster_compendium"], ["monster_compendium"]
 	))
 	_register(_entry(
 		"stat_bubbles", "属性气泡", false, false, 1, 1,
 		["feature_networking", "feature_component_sync", "feature_edit_mode"], [], "res://modules/stat_bubbles/feature_stat_bubbles.tscn",
-		"stat_bubbles", ["res://modules/stat_bubbles/comp_stat_bubble.gd"], "", false, false, false, false, "", []
+		"stat_bubbles", ["res://modules/stat_bubbles/comp_stat_bubble.gd"], "", false, false, false, false, "", ["stat_bubbles"], []
+	))
+	_register(_entry(
+		"music_board", "音乐板", false, false, 1, 1,
+		["feature_networking", "feature_component_sync", "feature_edit_mode"], [], "res://modules/music_board/feature_music_board.tscn",
+		"music_board", [], "", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"fvtt_world_import", "FVTT 世界包导入", false, false, 1, 1,
+		["feature_edit_mode", "feature_layer_stack", "feature_component_sync", "scene_box"], [], "res://modules/fvtt_world_import/feature_fvtt_world_import.tscn",
+		"", [], "", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"fobr_world_import", "FOBR 世界包导入", false, false, 1, 1,
+		["feature_edit_mode", "feature_layer_stack", "feature_component_sync", "scene_box"], [], "res://modules/fobr_world_import/feature_fobr_world_import.tscn",
+		"", [], "", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"clue_board", "线索板", false, false, 1, 1,
+		["feature_networking", "feature_component_sync", "feature_edit_mode"], [], "res://modules/clue_board/feature_clue_board.tscn",
+		"clue_board", [], "", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"ruler_template", "测量尺与范围模板", false, false, 1, 1,
+		["feature_layer_stack", "feature_edit_mode", "feature_component_sync"], [], "res://modules/ruler_template/feature_ruler_template.tscn",
+		"", [], "templates", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"dm_notes", "地图笔记", false, false, 1, 1,
+		["feature_networking", "feature_component_sync", "feature_edit_mode", "feature_layer_stack"], [], "res://modules/dm_notes/feature_dm_notes.tscn",
+		"dm_notes", ["res://modules/dm_notes/comp_dm_note.gd"], "", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"weather_atmosphere", "天气与环境氛围", false, false, 1, 1,
+		["feature_edit_mode", "feature_layer_stack", "feature_component_sync"], [], "res://modules/weather_atmosphere/feature_weather_atmosphere.tscn",
+		"weather_atmosphere", [], "", false, false, false, false, "", []
+	))
+	_register(_entry(
+		"status_aura", "状态与光环", false, false, 1, 1,
+		["feature_networking", "feature_component_sync", "feature_edit_mode"], [], "res://modules/status_aura/feature_status_aura.tscn",
+		"status_aura", ["res://modules/status_aura/comp_status_aura.gd"], "", false, false, false, false, "", []
 	))
 
-	# 3 个未入正式目录的候选模块（scenes/candidates/）
+	# 2 个未入正式目录的候选模块（scenes/candidates/）
 	_register(_entry(
 		"entity_notes", "实体注释", false, false, 1, 0,
 		[], [], "res://scenes/candidates/entity_notes/feature_entity_notes.tscn",
 		"", ["res://scenes/candidates/entity_notes/comp_entity_note.gd"], "", false, false, true, false, "", []
-	))
-	_register(_entry(
-		"music_board", "音乐板", false, false, 1, 0,
-		[], [], "res://scenes/candidates/music_board/feature_music_board.tscn",
-		"", [], "", true, true, true, false, "", ["music_board"]
 	))
 	_register(_entry(
 		"module_example", "模块示例", false, false, 1, 0,

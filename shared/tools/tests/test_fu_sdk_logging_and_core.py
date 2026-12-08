@@ -36,6 +36,7 @@ EXPECTED_CORE_MODULES = {
     "feature_debug_hooks",
     "feature_component_library",
     "feature_entity_library",
+    "scene_box",
 }
 
 EXPECTED_OPTIONAL_MODULES = {
@@ -45,6 +46,7 @@ EXPECTED_OPTIONAL_MODULES = {
     "drawing",
     "areas",
     "room_chat",
+    "voice_chat",
     "checklist",
     "player_cursors",
     "resource_pool",
@@ -54,22 +56,30 @@ EXPECTED_OPTIONAL_MODULES = {
     "character_roster",
     "portal",
     "backpack",
+    "automation_core",
     "dnd_opportunity",
     "follow",
     "simple_fog",
     "dice",
+    "dice_3d_fx",
     "candidate_initiative",
-    "scene_box",
     "entity_box",
     "avg",
-    "dnd_character_sheet",
-    "monster_compendium",
+    "legacy_dnd_character_sheet",
+    "legacy_monster_compendium",
     "stat_bubbles",
+    "music_board",
+    "fvtt_world_import",
+    "fobr_world_import",
+    "clue_board",
+    "ruler_template",
+    "dm_notes",
+    "weather_atmosphere",
+    "status_aura",
 }
 
 EXPECTED_CANDIDATES = {
     "entity_notes",
-    "music_board",
     "module_example",
 }
 
@@ -83,10 +93,12 @@ class TestFuSdkM1PurePython(unittest.TestCase):
         text = reg_path.read_text(encoding="utf-8")
         for mod_id in EXPECTED_CORE_MODULES | EXPECTED_OPTIONAL_MODULES | EXPECTED_CANDIDATES:
             self.assertIn(f'"{mod_id}"', text, f"Missing module {mod_id} in module_registry.gd")
+        self.assertIn('"dnd_character_sheet"', text)
+        self.assertIn('"monster_compendium"', text)
         self.assertIn('"feature_module_example"', text)
-        self.assertEqual(len(EXPECTED_CORE_MODULES), 9)
-        self.assertEqual(len(EXPECTED_OPTIONAL_MODULES), 26)
-        self.assertEqual(len(EXPECTED_CANDIDATES), 3)
+        self.assertEqual(len(EXPECTED_CORE_MODULES), 10)
+        self.assertEqual(len(EXPECTED_OPTIONAL_MODULES), 36)
+        self.assertEqual(len(EXPECTED_CANDIDATES), 2)
 
     def test_packager_bundles_logging_and_core_plugin_scripts(self) -> None:
         case_dir = TEST_TMP_ROOT / f"m1_pack_{uuid.uuid4().hex[:10]}"
@@ -844,19 +856,16 @@ func _init() -> void:
 	mr_res["probed_core_stays_on_empty"] = pre_builder.is_module_enabled("feature_edit_mode")
 
 	# Regression: uncatalogued candidates NEVER marked enabled by set_enabled_modules / set_module_enabled
-	reg.set_enabled_modules(["entity_notes", "music_board", "module_example"])
+	reg.set_enabled_modules(["entity_notes", "module_example"])
 	var cand_dict_reg = sdk.create_module_registry(sess_mr.get_logger(), sess_mr)
 	cand_dict_reg.set_enabled_modules([
 		{"id": "entity_notes", "enabled": true},
-		{"id": "music_board", "enabled": true},
 		{"id": "feature_module_example", "enabled": true},
 	])
 	var set_cand_ret: bool = reg.set_module_enabled("entity_notes", true)
 	mr_res["cand_stays_uncatalogued"] = (
 		reg.get_module_status("entity_notes") == "uncatalogued_candidate"
 		and not reg.is_module_enabled("entity_notes")
-		and reg.get_module_status("music_board") == "uncatalogued_candidate"
-		and not reg.is_module_enabled("music_board")
 		and reg.get_module_status("module_example") == "uncatalogued_candidate"
 		and not reg.is_module_enabled("module_example")
 		and reg.get_module_status("feature_module_example") == "uncatalogued_candidate"
@@ -864,6 +873,15 @@ func _init() -> void:
 		and cand_dict_reg.get_module_status("entity_notes") == "uncatalogued_candidate"
 		and cand_dict_reg.get_module_status("feature_module_example") == "uncatalogued_candidate"
 		and not set_cand_ret
+	)
+	mr_res["a0_catalog_parity_ok"] = (
+		reg.is_module_enabled("scene_box")
+		and reg.get_module_status("scene_box") == "core"
+		and str(reg.get_module_entry("music_board").get("path", "")) == "res://modules/music_board/feature_music_board.tscn"
+		and bool(reg.get_module_entry("dice_3d_fx").get("local_only", false))
+		and int(reg.get_module_entry("dice_3d_fx").get("network_version", -1)) == 0
+		and reg.resolve_module_id("dnd_character_sheet") == "legacy_dnd_character_sheet"
+		and reg.resolve_module_id("monster_compendium") == "legacy_monster_compendium"
 	)
 
 	# Regression (Iter 5 Challenger 1 #1, #4 & Reviewer 1 BOM):
@@ -903,10 +921,11 @@ func _init() -> void:
 		and reg_v065.is_module_blocked("dnd_opportunity")
 		and not reg_v065.get_blocked_reason("dnd_opportunity").is_empty()
 		and reg_v065.find_module_for_component("res://modules/stat_bubbles/comp_stat_bubble.gd") == "stat_bubbles"
-		and reg_v065.find_module_for_component("res://modules/monster_compendium/comp_monster_statblock.gd") == "monster_compendium"
+		and reg_v065.find_module_for_component("res://modules/monster_compendium/comp_monster_statblock.gd") == "legacy_monster_compendium"
+		and reg_v065.find_module_for_component("res://modules/legacy_monster_compendium/comp_legacy_monster_statblock.gd") == "legacy_monster_compendium"
 		and reg_v065.find_module_for_component("res://modules/entity_box/comp_entity_box.gd") == ""
 		and str(reg_v065.get_module_entry("entity_box").get("floor_content_records", "")) == "boxed"
-		and str(reg_v065.get_module_entry("dnd_character_sheet").get("world_module_key", "")) == "dnd_character_sheet"
+		and str(reg_v065.get_module_entry("dnd_character_sheet").get("world_module_key", "")) == "legacy_dnd_character_sheet"
 		and str(reg_v065.get_module_entry("stat_bubbles").get("world_module_key", "")) == "stat_bubbles"
 	)
 	var v065_deps_ok: bool = true
@@ -926,7 +945,7 @@ func _init() -> void:
 	reg_v065.set_disabled_module_policy("skip")
 	for mid_v065_s: String in v065_ids:
 		var gs: Dictionary = reg_v065.check_and_warn(mid_v065_s, "import_" + mid_v065_s)
-		v065_skip_ok = v065_skip_ok and not bool(gs.get("ok", true)) and bool(gs.get("skipped", false)) and str(gs.get("reason", "")) == ("module_disabled:" + mid_v065_s)
+		v065_skip_ok = v065_skip_ok and not bool(gs.get("ok", true)) and bool(gs.get("skipped", false)) and str(gs.get("reason", "")) == ("module_disabled:" + reg_v065.resolve_module_id(mid_v065_s))
 	var fm_v065 := MockFeatureManager.new([
 		{"id": "entity_box", "enabled": true},
 		{"id": "avg", "enabled": true},
@@ -4423,8 +4442,8 @@ class TestFuSdkLoggingAndCoreHeadlessGodot(unittest.TestCase):
 
     def test_module_registry_and_warnings(self) -> None:
         r = self.results["module_registry"]
-        self.assertEqual(r["all_count"], 38)
-        self.assertEqual(r["catalog_count"], 35)
+        self.assertEqual(r["all_count"], 48)
+        self.assertEqual(r["catalog_count"], 46)
         self.assertTrue(r["simple_fog_enabled"])
         self.assertTrue(r["drawing_enabled"])
         self.assertTrue(r["portal_disabled"])
@@ -4432,7 +4451,7 @@ class TestFuSdkLoggingAndCoreHeadlessGodot(unittest.TestCase):
         self.assertEqual(r["campaign_status"], "playtest_blocked")
         self.assertEqual(r["dnd_opp_status"], "playtest_blocked")
         self.assertEqual(r["entity_notes_status"], "uncatalogued_candidate")
-        self.assertEqual(r["music_board_status"], "uncatalogued_candidate")
+        self.assertEqual(r["music_board_status"], "disabled")
         self.assertEqual(r["module_example_status"], "uncatalogued_candidate")
         self.assertEqual(r["alias_status"], "uncatalogued_candidate")
         self.assertEqual(r["alias_resolved_id"], "module_example")
@@ -4441,11 +4460,12 @@ class TestFuSdkLoggingAndCoreHeadlessGodot(unittest.TestCase):
         self.assertEqual(r["comp_lookup_fog"], "simple_fog")
         self.assertEqual(r["comp_lookup_init"], "candidate_initiative")
         self.assertEqual(r["comp_lookup_stat_bubble"], "stat_bubbles")
-        self.assertEqual(r["comp_lookup_monster_statblock"], "monster_compendium")
+        self.assertEqual(r["comp_lookup_monster_statblock"], "legacy_monster_compendium")
         self.assertTrue(r["stateless_debug"])
         self.assertTrue(r["stateless_chat"])
-        self.assertTrue(r["stateless_music"])
+        self.assertFalse(r["stateless_music"])
         self.assertTrue(r["stateless_example"])
+        self.assertTrue(r["a0_catalog_parity_ok"])
         self.assertTrue(r["late_setup_ok"])
         self.assertTrue(r["preserved_simple_fog"])
         self.assertTrue(r["logger_adopted"])

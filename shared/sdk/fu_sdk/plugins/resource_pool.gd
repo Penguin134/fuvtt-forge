@@ -568,19 +568,30 @@ func set_entity_resource(
 	var max_val: float = cur_val if maximum == -1.0 else float(val_u.coerce_float(maximum, 0.0, false))
 	var entity: Dictionary = _lookup_entity(entity_id)
 	var existing_values: Dictionary = {}
+	var next_comp_state: Dictionary = {"schema_version": SCHEMA_VERSION, "values": existing_values}
 	if not entity.is_empty():
 		var comps_var: Variant = entity.get("components", [])
 		if comps_var is Array:
 			for raw_c: Variant in comps_var as Array:
 				if raw_c is Dictionary and str(valid_u.component_id_from_script(str((raw_c as Dictionary).get("script", "")))) == "resource_pool":
 					var st_var: Variant = (raw_c as Dictionary).get("state", {})
-					if st_var is Dictionary and (st_var as Dictionary).get("values", null) is Dictionary:
-						var vals_budget: Array = [16384, false]
-						existing_values = _safe_clone_dict((st_var as Dictionary)["values"] as Dictionary, 0, [], vals_budget)
-						if bool(vals_budget[1]):
-							return {"ok": false, "reason": "resource_pool_state_too_large"}
+					if st_var is Dictionary:
+						var st_d: Dictionary = st_var as Dictionary
+						if st_d.get("values", null) is Dictionary:
+							var vals_budget: Array = [16384, false]
+							existing_values = _safe_clone_dict(st_d["values"] as Dictionary, 0, [], vals_budget)
+							if bool(vals_budget[1]):
+								return {"ok": false, "reason": "resource_pool_state_too_large"}
+						if st_d.has("cost_round"):
+							next_comp_state["cost_round"] = st_d["cost_round"]
+						if st_d.has("cost_receipts"):
+							var rc_budget: Array = [16384, false]
+							next_comp_state["cost_receipts"] = _bounded_cloner().simple_clone_var(st_d["cost_receipts"], 0, [], rc_budget)
+							if bool(rc_budget[1]):
+								return {"ok": false, "reason": "resource_pool_state_too_large"}
 	existing_values[resource_id] = {"current": cur_val, "maximum": max_val}
-	return _attach_resource_pool_impl(entity_id, {"schema_version": SCHEMA_VERSION, "values": existing_values}, parked, manual, gate)
+	next_comp_state["values"] = existing_values
+	return _attach_resource_pool_impl(entity_id, next_comp_state, parked, manual, gate)
 
 
 func get_state() -> Dictionary:

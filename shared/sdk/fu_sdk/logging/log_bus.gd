@@ -13,6 +13,7 @@ const LEVEL_ERROR: int = 40
 const DEFAULT_MAX_ENTRIES: int = 512
 const HOST_MAX_WARNINGS: int = 100
 const HOST_MAX_NOTES_CHARS: int = 7000
+const MAX_ENGINE_WARNINGS: int = 24
 const MAX_CONTEXT_DEPTH: int = 32
 const MAX_CLONE_VISITS: int = 2097152
 const MAX_CLONE_BYTES: int = 4 * 1024 * 1024
@@ -32,6 +33,7 @@ var _forward_reports_to_host: bool = false
 var _host_warn_seen: Dictionary = {}
 var _host_warn_count: int = 0
 var _host_warn_chars: int = 0
+var _engine_warn_count: int = 0
 var _util_scripts: Dictionary = {}
 
 
@@ -121,6 +123,7 @@ func attach_import_host(host: RefCounted, forward_reports: bool = false) -> void
 		_host_warn_seen.clear()
 		_host_warn_count = 0
 		_host_warn_chars = 0
+		_engine_warn_count = 0
 	_forward_reports_to_host = forward_reports
 
 
@@ -130,6 +133,7 @@ func detach_import_host() -> void:
 	_host_warn_seen.clear()
 	_host_warn_count = 0
 	_host_warn_chars = 0
+	_engine_warn_count = 0
 
 
 func get_import_host() -> RefCounted:
@@ -201,7 +205,12 @@ func log_entry(level: int, source: String, message: String, context: Dictionary 
 		if level >= LEVEL_ERROR:
 			push_error(formatted)
 		elif level >= LEVEL_WARNING:
-			push_warning(formatted)
+			if _engine_warn_count < MAX_ENGINE_WARNINGS:
+				_engine_warn_count += 1
+				push_warning(formatted)
+			elif _engine_warn_count == MAX_ENGINE_WARNINGS:
+				_engine_warn_count += 1
+				push_warning("[FuSdk/WARNING][log_bus] 后续同类导入警告已折叠汇总至桌面备注")
 		else:
 			print(formatted)
 
@@ -263,6 +272,7 @@ func get_warnings(since_seq: int = 0) -> Array:
 
 func clear() -> void:
 	_entries.clear()
+	_engine_warn_count = 0
 
 
 func size() -> int:

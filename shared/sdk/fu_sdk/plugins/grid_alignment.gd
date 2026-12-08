@@ -26,6 +26,10 @@ const FIELDS: Array[String] = [
 	"snap_strength",
 ]
 
+const OPTIONAL_FIELDS: Array[String] = [
+	"grid_shape",
+]
+
 const EDITABLE_FIELDS: Array[String] = [
 	"cell_size",
 	"offset",
@@ -33,6 +37,18 @@ const EDITABLE_FIELDS: Array[String] = [
 	"line_width",
 	"snap_enabled",
 	"snap_strength",
+	"grid_shape",
+]
+
+const DEFAULT_SHAPE: String = "square"
+
+const VALID_SHAPES: Array[String] = [
+	"square",
+	"hex_pointy_odd",
+	"hex_pointy_even",
+	"hex_flat_odd",
+	"hex_flat_even",
+	"isometric",
 ]
 
 var _world_builder_ref: WeakRef = null
@@ -119,6 +135,41 @@ func get_availability() -> Dictionary:
 	}
 
 
+func _normalize_grid_shape(raw: Variant) -> String:
+	if raw is int:
+		match int(raw):
+			1:
+				return "square"
+			2:
+				return "hex_pointy_odd"
+			3:
+				return "hex_pointy_even"
+			4:
+				return "hex_flat_odd"
+			5:
+				return "hex_flat_even"
+			_:
+				return ""
+	if not (raw is String or raw is StringName):
+		return ""
+	var s: String = str(raw).strip_edges().to_lower()
+	match s:
+		"square":
+			return "square"
+		"hex_pointy", "hex_pointy_odd", "hexoddr":
+			return "hex_pointy_odd"
+		"hex_pointy_even", "hexevenr":
+			return "hex_pointy_even"
+		"hex_flat", "hex_flat_odd", "hexoddc":
+			return "hex_flat_odd"
+		"hex_flat_even", "hexevenc":
+			return "hex_flat_even"
+		"isometric", "diamond":
+			return "isometric"
+		_:
+			return ""
+
+
 func default_config() -> Dictionary:
 	return {
 		"schema": SCHEMA,
@@ -129,6 +180,7 @@ func default_config() -> Dictionary:
 		"line_width": 1.0,
 		"snap_enabled": true,
 		"snap_strength": 0.1,
+		"grid_shape": DEFAULT_SHAPE,
 	}
 
 
@@ -138,8 +190,12 @@ func make_config(
 	offset: Vector2 = Vector2.ZERO,
 	color: Color = Color(0.5, 0.55, 0.65, 0.7),
 	line_width: float = 1.0,
-	snap_strength: float = 0.1
+	snap_strength: float = 0.1,
+	grid_shape: String = DEFAULT_SHAPE
 ) -> Dictionary:
+	var canon_shape: String = _normalize_grid_shape(grid_shape)
+	if canon_shape.is_empty():
+		canon_shape = DEFAULT_SHAPE
 	var adapter: RefCounted = _get_adapter()
 	if adapter != null and adapter.has_method("make_grid_alignment_state"):
 		return adapter.make_grid_alignment_state(
@@ -148,7 +204,8 @@ func make_config(
 			offset,
 			color,
 			line_width,
-			snap_strength
+			snap_strength,
+			canon_shape
 		)
 	var safe_ox: float = clampf(offset.x if is_finite(offset.x) else 0.0, -MAX_OFFSET, MAX_OFFSET)
 	var safe_oy: float = clampf(offset.y if is_finite(offset.y) else 0.0, -MAX_OFFSET, MAX_OFFSET)
@@ -166,16 +223,18 @@ func make_config(
 		"line_width": clampf(line_width if is_finite(line_width) else 1.0, MIN_LINE_WIDTH, MAX_LINE_WIDTH),
 		"snap_enabled": snap_enabled,
 		"snap_strength": clampf(snap_strength if is_finite(snap_strength) else 0.1, 0.0, 1.0),
+		"grid_shape": canon_shape,
 	}
 
 
 func validate_config(state: Dictionary, allow_empty: bool = true) -> Dictionary:
 	if state.is_empty() and allow_empty:
 		return {"ok": true, "reason": "", "data": default_config()}
-	if state.size() != FIELDS.size():
-		return {"ok": false, "reason": "grid_config_fields_invalid"}
+	for req: String in FIELDS:
+		if not state.has(req):
+			return {"ok": false, "reason": "grid_config_fields_invalid"}
 	for key: Variant in state.keys():
-		if not (key is String) or not (str(key) in FIELDS):
+		if not (key is String) or not (str(key) in FIELDS or str(key) in OPTIONAL_FIELDS):
 			return {"ok": false, "reason": "grid_config_fields_invalid"}
 	var schema_v: Variant = state.get("schema", null)
 	if not (schema_v is String) or str(schema_v) != SCHEMA:
@@ -195,6 +254,12 @@ func validate_config(state: Dictionary, allow_empty: bool = true) -> Dictionary:
 		return {"ok": false, "reason": "grid_snap_enabled_invalid"}
 	if not _number_in(state.get("snap_strength", null), 0.0, 1.0):
 		return {"ok": false, "reason": "grid_snap_strength_invalid"}
+	var shape: String = DEFAULT_SHAPE
+	if state.has("grid_shape"):
+		var raw_shape: Variant = state.get("grid_shape", null)
+		if not (raw_shape is String) or not (str(raw_shape) in VALID_SHAPES):
+			return {"ok": false, "reason": "grid_shape_invalid"}
+		shape = str(raw_shape)
 
 	var off: Array = state["offset"] as Array
 	var col: Array = state["color"] as Array
@@ -210,6 +275,7 @@ func validate_config(state: Dictionary, allow_empty: bool = true) -> Dictionary:
 			"line_width": float(state["line_width"]),
 			"snap_enabled": bool(state["snap_enabled"]),
 			"snap_strength": float(state["snap_strength"]),
+			"grid_shape": shape,
 		},
 	}
 
@@ -220,7 +286,8 @@ func configure_grid(
 	offset: Vector2 = Vector2.ZERO,
 	color: Color = Color(0.5, 0.55, 0.65, 0.7),
 	line_width: float = 1.0,
-	snap_strength: float = 0.1
+	snap_strength: float = 0.1,
+	grid_shape: String = DEFAULT_SHAPE
 ) -> Dictionary:
 	var gate: Dictionary = _check_gate("configure_grid")
 	if not bool(gate.get("ok", true)):
@@ -228,7 +295,10 @@ func configure_grid(
 	var wb: RefCounted = _wb()
 	if wb == null or not bool(wb.is_ready()):
 		return {"ok": false, "reason": "world_builder_not_ready"}
-	var cfg: Dictionary = make_config(cell_size, snap_enabled, offset, color, line_width, snap_strength)
+	var canon_shape: String = _normalize_grid_shape(grid_shape)
+	if canon_shape.is_empty():
+		return {"ok": false, "reason": "grid_shape_invalid"}
+	var cfg: Dictionary = make_config(cell_size, snap_enabled, offset, color, line_width, snap_strength, canon_shape)
 	var ok: bool = bool(wb.set_module_state(MODULE_ID, MODULE_VERSION, cfg))
 	if not ok:
 		return {"ok": false, "reason": "set_module_state_failed"}
@@ -246,7 +316,8 @@ func configure_grid_alignment(
 	offset: Vector2 = Vector2.ZERO,
 	color: Color = Color(0.5, 0.55, 0.65, 0.7),
 	line_width: float = 1.0,
-	snap_strength: float = 0.1
+	snap_strength: float = 0.1,
+	grid_shape: String = DEFAULT_SHAPE
 ) -> Dictionary:
 	if state_or_cell_size is Dictionary:
 		return _configure_from_dict(state_or_cell_size as Dictionary, "configure_grid_alignment")
@@ -257,7 +328,8 @@ func configure_grid_alignment(
 			offset,
 			color,
 			line_width,
-			snap_strength
+			snap_strength,
+			grid_shape
 		)
 	var gate: Dictionary = _check_gate("configure_grid_alignment")
 	if not bool(gate.get("ok", true)):
@@ -278,7 +350,7 @@ func _configure_from_dict(raw_state: Dictionary, action: String) -> Dictionary:
 		return {"ok": false, "reason": "world_builder_not_ready"}
 
 	for raw_k: Variant in raw_state.keys():
-		if not (raw_k is String) or not (str(raw_k) in FIELDS):
+		if not (raw_k is String) or not (str(raw_k) in FIELDS or str(raw_k) in OPTIONAL_FIELDS):
 			return {"ok": false, "reason": "grid_config_fields_invalid"}
 
 	var val_u: Variant = _value_utils()
@@ -299,6 +371,11 @@ func _configure_from_dict(raw_state: Dictionary, action: String) -> Dictionary:
 				merged["offset"] = v
 		elif k == "color":
 			merged["color"] = val_u.coerce_color_array(v)
+		elif k == "grid_shape":
+			var canon_s: String = _normalize_grid_shape(v)
+			if canon_s.is_empty():
+				return {"ok": false, "reason": "grid_shape_invalid"}
+			merged["grid_shape"] = canon_s
 		else:
 			merged[k] = v
 
@@ -344,6 +421,11 @@ func patch_config(patch: Dictionary) -> Dictionary:
 			proposed["offset"] = [v2.x, v2.y]
 		elif k == "color":
 			proposed["color"] = val_u.coerce_color_array(val)
+		elif k == "grid_shape":
+			var canon_p: String = _normalize_grid_shape(val)
+			if canon_p.is_empty():
+				return {"ok": false, "reason": "grid_shape_invalid"}
+			proposed["grid_shape"] = canon_p
 		else:
 			proposed[k] = val
 

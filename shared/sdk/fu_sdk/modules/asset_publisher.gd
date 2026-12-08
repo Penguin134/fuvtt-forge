@@ -4359,6 +4359,13 @@ func prevalidate_local_refs(
 			_prep_cache[str(batch[idx2]["raw_key"])] = batch_results[idx2]
 
 
+func _dest_scope_key(host: RefCounted) -> String:
+	var gate: Dictionary = _resolve_publish_gate(host)
+	if bool(gate.get("ok", false)):
+		return str(gate.get("global_dest", ""))
+	return "__dry__"
+
+
 func publish_bytes(
 	raw_bytes: PackedByteArray,
 	ext_hint: String,
@@ -4366,8 +4373,10 @@ func publish_bytes(
 	session: RefCounted = null,
 	cache_key: String = ""
 ) -> Dictionary:
-	if not cache_key.is_empty() and _cache_key_map.has(cache_key):
-		return (_cache_key_map[cache_key] as Dictionary).duplicate()
+	var scope_prefix: String = _dest_scope_key(host) + "|"
+	var scoped_cache_key: String = (scope_prefix + cache_key) if not cache_key.is_empty() else ""
+	if not scoped_cache_key.is_empty() and _cache_key_map.has(scoped_cache_key):
+		return (_cache_key_map[scoped_cache_key] as Dictionary).duplicate()
 	if raw_bytes.is_empty():
 		return {
 			"ok": false,
@@ -4381,10 +4390,11 @@ func publish_bytes(
 			"reason": "empty_image_bytes",
 		}
 	var raw_key: String = _sha256_bytes(raw_bytes)
-	if _hash_cache.has(raw_key):
-		var cached: Dictionary = (_hash_cache[raw_key] as Dictionary).duplicate()
-		if not cache_key.is_empty():
-			_cache_key_map[cache_key] = cached
+	var scoped_hash_key: String = scope_prefix + raw_key
+	if _hash_cache.has(scoped_hash_key):
+		var cached: Dictionary = (_hash_cache[scoped_hash_key] as Dictionary).duplicate()
+		if not scoped_cache_key.is_empty():
+			_cache_key_map[scoped_cache_key] = cached
 		return cached.duplicate()
 
 	var prep: Dictionary = (
@@ -4467,9 +4477,9 @@ func publish_bytes(
 		"status": "local_published",
 		"reason": "",
 	}
-	_hash_cache[raw_key] = ok_res
-	if not cache_key.is_empty():
-		_cache_key_map[cache_key] = ok_res
+	_hash_cache[scoped_hash_key] = ok_res
+	if not scoped_cache_key.is_empty():
+		_cache_key_map[scoped_cache_key] = ok_res
 	return ok_res.duplicate()
 
 
@@ -4492,8 +4502,9 @@ func publish_from_source(
 			"unsupported": false,
 			"reason": "empty_rel_path",
 		}
-	if _cache_key_map.has(clean_rel):
-		return (_cache_key_map[clean_rel] as Dictionary).duplicate()
+	var scoped_rel_key: String = _dest_scope_key(host) + "|" + clean_rel
+	if _cache_key_map.has(scoped_rel_key):
+		return (_cache_key_map[scoped_rel_key] as Dictionary).duplicate()
 	var read_res: Dictionary = _read_bytes_from_source(source, clean_rel)
 	if not bool(read_res.get("ok", false)):
 		return {
@@ -4521,8 +4532,9 @@ func resolve_sprite_ref(
 ) -> Dictionary:
 	if ref_str.strip_edges().is_empty():
 		return {"ok": true, "sprite_path": "", "status": "skipped", "reason": ""}
-	if _ref_cache.has(ref_str):
-		return (_ref_cache[ref_str] as Dictionary).duplicate()
+	var ref_cache_key: String = _dest_scope_key(host) + "|" + ref_str
+	if _ref_cache.has(ref_cache_key):
+		return (_ref_cache[ref_cache_key] as Dictionary).duplicate()
 
 	var skip_missing: bool = _coerce_bool(options.get("skip_missing_assets", true), true)
 	var download_remote: bool = _coerce_bool(options.get("download_remote_assets", true), true)
@@ -4531,14 +4543,14 @@ func resolve_sprite_ref(
 	var kind: String = _safe_str(ref_info.get("kind", ""), "")
 	if kind == "empty":
 		var empty_res: Dictionary = {"ok": true, "sprite_path": "", "status": "skipped", "reason": ""}
-		_ref_cache[ref_str] = empty_res
+		_ref_cache[ref_cache_key] = empty_res
 		return empty_res.duplicate()
 
 	if kind == "unsafe" or _coerce_bool(ref_info.get("unsafe", false), false):
 		if not skip_missing:
 			return {"ok": false, "sprite_path": "", "reason": "unsafe_asset_ref:" + ref_str}
 		var unsafe_res: Dictionary = {"ok": true, "sprite_path": "", "status": "skipped", "reason": ""}
-		_ref_cache[ref_str] = unsafe_res
+		_ref_cache[ref_cache_key] = unsafe_res
 		return unsafe_res.duplicate()
 
 	if kind == "remote":
@@ -4547,19 +4559,19 @@ func resolve_sprite_ref(
 			if session != null and session.has_method("add_warning"):
 				session.add_warning("已跳过远端图片下载：" + url)
 			var skip_rem: Dictionary = {"ok": true, "sprite_path": "", "status": "skipped", "reason": ""}
-			_ref_cache[ref_str] = skip_rem
+			_ref_cache[ref_cache_key] = skip_rem
 			return skip_rem.duplicate()
 		var archived: String = ""
 		if session != null and session.has_method("archive_remote_image"):
 			archived = _safe_str(session.archive_remote_image(url, clean_proxy), "")
 		if not archived.is_empty():
 			var ok_rem: Dictionary = {"ok": true, "sprite_path": archived, "status": "remote_archived", "reason": ""}
-			_ref_cache[ref_str] = ok_rem
+			_ref_cache[ref_cache_key] = ok_rem
 			return ok_rem.duplicate()
 		if not skip_missing:
 			return {"ok": false, "sprite_path": "", "reason": "remote_archive_failed:" + url}
 		var fail_rem: Dictionary = {"ok": true, "sprite_path": "", "status": "skipped", "reason": ""}
-		_ref_cache[ref_str] = fail_rem
+		_ref_cache[ref_cache_key] = fail_rem
 		return fail_rem.duplicate()
 
 	var is_missing_local: bool = (
@@ -4573,7 +4585,7 @@ func resolve_sprite_ref(
 		if session != null and session.has_method("add_warning"):
 			session.add_warning("缺失本地或系统图片资源，已占位降级：" + ref_str)
 		var miss_res: Dictionary = {"ok": true, "sprite_path": "", "status": "skipped", "reason": ""}
-		_ref_cache[ref_str] = miss_res
+		_ref_cache[ref_cache_key] = miss_res
 		return miss_res.duplicate()
 
 	if kind == "local":
@@ -4584,14 +4596,14 @@ func resolve_sprite_ref(
 			if session != null and session.has_method("add_warning"):
 				session.add_warning("跳过不支持的图片格式（GIF）：" + ref_str)
 			var gif_res: Dictionary = {"ok": true, "sprite_path": "", "status": "unsupported", "reason": ""}
-			_ref_cache[ref_str] = gif_res
+			_ref_cache[ref_cache_key] = gif_res
 			return gif_res.duplicate()
 
 		if source == null or not source.has_method("read_bytes"):
 			if not skip_missing:
 				return {"ok": false, "sprite_path": "", "reason": "source_unavailable:" + ref_str}
 			var nosrc_res: Dictionary = {"ok": true, "sprite_path": "", "status": "skipped", "reason": ""}
-			_ref_cache[ref_str] = nosrc_res
+			_ref_cache[ref_cache_key] = nosrc_res
 			return nosrc_res.duplicate()
 
 		var rel_path: String = _first_nonempty_str(ref_info, ["resolved_path_or_url", "rel_path"], ref_str)
@@ -4607,13 +4619,13 @@ func resolve_sprite_ref(
 			if session != null and session.has_method("add_warning"):
 				session.add_warning("图片文件为空或不可读，已占位降级：" + ref_str)
 			var empty_file_res: Dictionary = {"ok": true, "sprite_path": "", "status": "skipped", "reason": ""}
-			_ref_cache[ref_str] = empty_file_res
+			_ref_cache[ref_cache_key] = empty_file_res
 			return empty_file_res.duplicate()
 
 		var raw_bytes: PackedByteArray = read_res["data"]
 		var pub_res: Dictionary = publish_bytes(raw_bytes, ext, host, session, rel_path)
 		if bool(pub_res.get("ok", false)):
-			_ref_cache[ref_str] = pub_res
+			_ref_cache[ref_cache_key] = pub_res
 			return pub_res.duplicate()
 
 		var is_unsup: bool = bool(pub_res.get("unsupported", false))
@@ -4630,11 +4642,11 @@ func resolve_sprite_ref(
 			"status": "unsupported" if is_unsup else "skipped",
 			"reason": "",
 		}
-		_ref_cache[ref_str] = fallback_res
+		_ref_cache[ref_cache_key] = fallback_res
 		return fallback_res.duplicate()
 
 	if not skip_missing:
 		return {"ok": false, "sprite_path": "", "reason": "unknown_asset_kind:" + ref_str}
 	var unk_res: Dictionary = {"ok": true, "sprite_path": "", "status": "skipped", "reason": ""}
-	_ref_cache[ref_str] = unk_res
+	_ref_cache[ref_cache_key] = unk_res
 	return unk_res.duplicate()

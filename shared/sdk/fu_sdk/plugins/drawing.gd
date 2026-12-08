@@ -637,7 +637,21 @@ func make_entity_stroke(
 	var safe_margin: int = clampi(margin, 0, ENTITY_INK_MAX_MARGIN)
 	var item_id: String = id_override.strip_edges().to_lower()
 	if not bool(valid_u.is_valid_uid(item_id)):
-		item_id = ("fu_sdk:entity_ink:%d:%s" % [pts.size(), str(color)]).sha256_text().left(32)
+		var pt_sig: Array[String] = []
+		for p: Vector2 in pts:
+			pt_sig.append("%.5f,%.5f" % [p.x, p.y])
+		item_id = (
+			"fu_sdk:entity_ink:%s:%s:%s:%s:%.4f:%.4f:%d:%s" % [
+				"|".join(pt_sig),
+				str(color),
+				str(erase),
+				str(pressure),
+				width,
+				opacity,
+				safe_margin,
+				str(Time.get_ticks_usec()),
+			]
+		).sha256_text().left(32)
 	var row: Dictionary = {
 		"id": item_id,
 		"erase": erase,

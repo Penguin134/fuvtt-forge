@@ -46,6 +46,8 @@ const SCENE_BOX_MODULE_ID: String = "scene_box"
 const SCENE_BOX_MODULE_VERSION: int = 1
 const SCENE_BOX_SCHEMA_VERSION: int = 2
 const MAX_SCENES: int = 64
+const MAX_SCENE_CATEGORIES: int = 64
+const MAX_SCENE_CATEGORY_LENGTH: int = 48
 const MAX_SCENE_VIEWERS: int = 128
 const MAX_SCENE_VIEWER_KEY_LENGTH: int = 128
 const DEFAULT_SCENE_FLOOR_COLOR: Color = Color(0.32, 0.56, 0.44)
@@ -202,6 +204,17 @@ func sanitize_catalog_name(value: String, fallback: String = "未命名") -> Str
 		out += cleaned.substr(index, 1)
 	out = out.strip_edges().left(MAX_NAME_LENGTH).strip_edges()
 	return out if not out.is_empty() else fallback
+
+
+func sanitize_scene_category(value: String) -> String:
+	var cleaned: String = sanitize_text(value)
+	var out: String = ""
+	for index: int in cleaned.length():
+		var code: int = cleaned.unicode_at(index)
+		if code < 32 or (code >= 127 and code <= 159):
+			continue
+		out += cleaned.substr(index, 1)
+	return out.strip_edges().left(MAX_SCENE_CATEGORY_LENGTH).strip_edges()
 
 
 func sanitize_viewer_key(value: String, max_len: int = MAX_VIEWER_KEY_LENGTH) -> String:
@@ -399,6 +412,24 @@ func preview_entity(host: RefCounted, entity: Dictionary, preview_kind: String) 
 		host.preview_entity(entity, preview_kind)
 
 
+func supports_preview_advance(host: RefCounted) -> bool:
+	return host != null and host.has_method("advance_preview")
+
+
+func advance_preview(host: RefCounted, step: int = 1) -> void:
+	if step <= 0 or host == null:
+		return
+	if host.has_method("advance_preview"):
+		host.advance_preview(step)
+
+
+func sync_preview_total(host: RefCounted, total_items: int) -> void:
+	if total_items <= 0 or host == null:
+		return
+	if host.has_method("sync_preview_total"):
+		host.sync_preview_total(total_items)
+
+
 func finish_geometry_preview(host: RefCounted) -> bool:
 	if host != null and host.has_method("finish_geometry_preview"):
 		return coerce_bool(host.finish_geometry_preview(), false)
@@ -488,8 +519,7 @@ func extract_default_world_targets(world: Dictionary) -> Dictionary:
 				break
 	if target_floor.is_empty() and floors[0] is Dictionary:
 		target_floor = floors[0]
-		if floor_uid.is_empty():
-			floor_uid = _as_string(target_floor.get("floor_uid", ""))
+		floor_uid = _as_string(target_floor.get("floor_uid", ""))
 	if floor_uid.is_empty():
 		return build_failed("missing_default_floor_uid")
 
@@ -858,6 +888,7 @@ func ensure_scene_repository_state(
 			"schema_version": SCENE_BOX_SCHEMA_VERSION,
 			"entry_scene_uid": entry_uid,
 			"host_active_scene_uid": entry_uid,
+			"categories": [],
 			"scenes": [
 				{
 					"uid": entry_uid,
@@ -1251,6 +1282,78 @@ func set_scene_cover_asset(world: Dictionary, scene_uid: String, cover_asset: St
 		"cover_asset": safe_cover,
 		"cover_sanitized": bool(cover_check["sanitized"]),
 	}
+
+
+func add_scene_category(world: Dictionary, category_name: String) -> Dictionary:
+	var ensure_res: Dictionary = ensure_scene_repository_state(world)
+	if not bool(ensure_res.get("ok", false)):
+		return ensure_res
+	var clean_cat: String = sanitize_scene_category(category_name)
+	if clean_cat.is_empty():
+		return build_failed("invalid_category_name")
+	var state: Dictionary = _get_scene_box_state_read(world)
+	if not (state.get("categories", null) is Array):
+		state["categories"] = []
+	var cats: Array = state["categories"] as Array
+	if clean_cat in cats:
+		return {"ok": true, "category": clean_cat, "changed": false}
+	if cats.size() >= MAX_SCENE_CATEGORIES:
+		return build_failed("category_limit_exceeded")
+	cats.append(clean_cat)
+	return {"ok": true, "category": clean_cat, "changed": true}
+
+
+func set_scene_category(world: Dictionary, scene_uid: String, category_name: String) -> Dictionary:
+	if not has_scene_repository_state(world):
+		return build_failed("scene_repository_not_initialized")
+	var state: Dictionary = _get_scene_box_state_read(world)
+	var row: Dictionary = _find_scene_row(state.get("scenes", []), scene_uid)
+	if row.is_empty():
+		return build_failed("unknown_scene_uid")
+	var raw_trimmed: String = sanitize_text(category_name).strip_edges()
+	if raw_trimmed.is_empty():
+		row["category"] = ""
+		return {"ok": true, "scene_uid": scene_uid, "category": ""}
+	var clean_cat: String = sanitize_scene_category(raw_trimmed)
+	if clean_cat.is_empty():
+		return build_failed("invalid_category_name")
+	if not (state.get("categories", null) is Array):
+		state["categories"] = []
+	var cats: Array = state["categories"] as Array
+	if not (clean_cat in cats):
+		if cats.size() >= MAX_SCENE_CATEGORIES:
+			return build_failed("category_limit_exceeded")
+		cats.append(clean_cat)
+	row["category"] = clean_cat
+	return {"ok": true, "scene_uid": scene_uid, "category": clean_cat}
+
+
+func get_scene_categories(world: Dictionary) -> Array[String]:
+	var out: Array[String] = []
+	var state: Dictionary = _get_scene_box_state_read(world)
+	var cats_var: Variant = state.get("categories", [])
+	if cats_var is Array:
+		for raw_c: Variant in cats_var as Array:
+			if raw_c is String:
+				var c_str: String = sanitize_scene_category(raw_c as String)
+				if not c_str.is_empty() and not (c_str in out):
+					out.append(c_str)
+	var scenes_var: Variant = state.get("scenes", [])
+	if scenes_var is Array:
+		for raw_s: Variant in scenes_var as Array:
+			if raw_s is Dictionary:
+				var sc_c: String = sanitize_scene_category(_as_string((raw_s as Dictionary).get("category", "")))
+				if not sc_c.is_empty() and not (sc_c in out) and out.size() < MAX_SCENE_CATEGORIES:
+					out.append(sc_c)
+	return out
+
+
+func get_scene_category(world: Dictionary, scene_uid: String) -> String:
+	var state: Dictionary = _get_scene_box_state_read(world)
+	var row: Dictionary = _find_scene_row(state.get("scenes", []), scene_uid)
+	if row.is_empty():
+		return ""
+	return sanitize_scene_category(_as_string(row.get("category", "")))
 
 
 func set_scene_host_view(
@@ -1882,13 +1985,17 @@ func make_grid_alignment_state(
 	offset: Vector2 = Vector2.ZERO,
 	color: Color = Color(0.5, 0.55, 0.65, 0.7),
 	line_width: float = 1.0,
-	snap_strength: float = 0.1
+	snap_strength: float = 0.1,
+	grid_shape: String = "square"
 ) -> Dictionary:
 	var raw_offset: Vector2 = sanitize_finite_vec2(offset, Vector2.ZERO)
 	var safe_offset := Vector2(
 		clampf(raw_offset.x, -GRID_MAX_OFFSET, GRID_MAX_OFFSET),
 		clampf(raw_offset.y, -GRID_MAX_OFFSET, GRID_MAX_OFFSET)
 	)
+	var clean_shape: String = grid_shape.strip_edges().to_lower()
+	if not (clean_shape in ["square", "hex_pointy_odd", "hex_pointy_even", "hex_flat_odd", "hex_flat_even", "isometric"]):
+		clean_shape = "square"
 	return {
 		"schema": "fus.grid_alignment.config",
 		"version": 1,
@@ -1903,6 +2010,7 @@ func make_grid_alignment_state(
 		"line_width": clampf(sanitize_finite_float(line_width, 1.0), GRID_MIN_LINE_WIDTH, GRID_MAX_LINE_WIDTH),
 		"snap_enabled": snap_enabled,
 		"snap_strength": clampf(sanitize_finite_float(snap_strength, 0.1), 0.0, 1.0),
+		"grid_shape": clean_shape,
 	}
 
 
@@ -2096,6 +2204,8 @@ func append_entity(
 ) -> Dictionary:
 	var ns: String = id_namespace if not id_namespace.is_empty() else DEFAULT_ID_NAMESPACE
 	var entity_id: String = (ns + ":" + source_id).sha256_text().left(32)
+	if not find_entity_by_id(world, entity_id).is_empty():
+		return {}
 	var clean_label: String = sanitize_text(label)
 	var display_name: String = clean_label if not clean_label.is_empty() else "未命名物品"
 	var safe_size: Vector2 = sanitize_finite_vec2(size_src, MIN_ENTITY_SIZE)
@@ -3848,7 +3958,7 @@ func _subtract_holes_for_triangulation(outer: PackedVector2Array, holes: Array) 
 func _clip_piece_with_hole_simple(piece: PackedVector2Array, hole: PackedVector2Array, depth: int) -> Array:
 	var clipped: Array = Geometry2D.clip_polygons(piece, hole)
 	var simple_out: Array = []
-	var has_interior_hole: bool = false
+	var interior_holes: Array[PackedVector2Array] = []
 	for raw_poly: Variant in clipped:
 		if not (raw_poly is PackedVector2Array):
 			continue
@@ -3856,22 +3966,25 @@ func _clip_piece_with_hole_simple(piece: PackedVector2Array, hole: PackedVector2
 		if poly.size() < 3:
 			continue
 		if Geometry2D.is_polygon_clockwise(poly):
-			has_interior_hole = true
+			interior_holes.append(poly)
 		else:
 			simple_out.append(poly)
 
-	if not has_interior_hole:
+	if interior_holes.is_empty():
 		return simple_out
-	if depth >= 4:
+	if depth >= 8:
 		return simple_out
 
-	# 内孔未触及外边界时，沿内孔包围盒中线切分多边形后再执行 clip_polygons，
+	# 内孔未触及外边界时，沿当前剩余内孔包围盒长轴中线切分多边形后再执行 clip_polygons，
 	# 使内孔变为外边界凹口，从而产出可直接 triangulate_polygon 的无孔简单多边形。
 	var piece_bounds: Rect2 = _ring_bounds(piece)
-	var hole_bounds: Rect2 = _ring_bounds(hole)
+	var hole_bounds: Rect2 = _ring_bounds(interior_holes[0])
 	var pad: float = maxf(piece_bounds.size.x, piece_bounds.size.y) + 4.0
 	var split_boxes: Array = []
-	if depth % 2 == 0:
+	var split_vertical: bool = (hole_bounds.size.x >= hole_bounds.size.y) if (depth % 2 == 0) else (hole_bounds.size.x > hole_bounds.size.y)
+	if depth >= 2:
+		split_vertical = (depth % 2 == 0)
+	if split_vertical:
 		var split_x: float = hole_bounds.position.x + hole_bounds.size.x * 0.5
 		split_boxes.append(PackedVector2Array([
 			Vector2(piece_bounds.position.x - pad, piece_bounds.position.y - pad),

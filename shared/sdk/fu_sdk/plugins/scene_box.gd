@@ -8,6 +8,8 @@ const MODULE_ID: String = "scene_box"
 const MODULE_VERSION: int = 1
 const SCHEMA_VERSION: int = 2
 const MAX_SCENES: int = 64
+const MAX_CATEGORIES: int = 64
+const MAX_CATEGORY_LENGTH: int = 48
 const MAX_VIEWERS: int = 128
 const MAX_VIEWER_KEY_LENGTH: int = 128
 const MAX_NAME_LENGTH: int = 96
@@ -232,6 +234,40 @@ func set_scene_cover_asset(scene_uid: String, cover_asset: String) -> bool:
 	if wb == null or not bool(wb.is_ready()):
 		return false
 	return bool(wb.set_scene_cover_asset(scene_uid, cover_asset))
+
+
+func add_scene_category(category_name: String) -> bool:
+	var gate: Dictionary = _check_gate("add_scene_category")
+	if not bool(gate.get("ok", true)):
+		return false
+	var wb: RefCounted = _wb()
+	if wb == null or not bool(wb.is_ready()):
+		return false
+	return bool(wb.add_scene_category(category_name))
+
+
+func set_scene_category(scene_uid: String, category_name: String) -> bool:
+	var gate: Dictionary = _check_gate("set_scene_category")
+	if not bool(gate.get("ok", true)):
+		return false
+	var wb: RefCounted = _wb()
+	if wb == null or not bool(wb.is_ready()):
+		return false
+	return bool(wb.set_scene_category(scene_uid, category_name))
+
+
+func get_scene_categories() -> Array[String]:
+	var wb: RefCounted = _wb()
+	if wb == null or not bool(wb.is_ready()):
+		return []
+	return wb.get_scene_categories()
+
+
+func get_scene_category(scene_uid: String) -> String:
+	var wb: RefCounted = _wb()
+	if wb == null or not bool(wb.is_ready()):
+		return ""
+	return str(wb.get_scene_category(scene_uid))
 
 
 func set_scene_host_view(
@@ -569,6 +605,18 @@ func validate_scene_repository(world: Dictionary = {}) -> Dictionary:
 	if not (st.get("schema_version", null) is int) or int(st.get("schema_version", -1)) != SCHEMA_VERSION:
 		errors.append("invalid_schema_version")
 
+	if st.has("categories"):
+		var cats_var: Variant = st.get("categories")
+		if not (cats_var is Array) or (cats_var as Array).size() > MAX_CATEGORIES:
+			errors.append("invalid_categories_list")
+		else:
+			var seen_cats: Dictionary = {}
+			for raw_cat: Variant in cats_var as Array:
+				if not (raw_cat is String) or not _is_valid_category_name(raw_cat as String) or seen_cats.has(raw_cat as String):
+					errors.append("invalid_or_duplicate_category:" + str(raw_cat))
+				else:
+					seen_cats[raw_cat as String] = true
+
 	var valid_u: Variant = _validation_utils()
 	var world_floors: Dictionary = {}
 	var cat_var: Variant = target_world.get("catalog", null)
@@ -618,6 +666,10 @@ func validate_scene_repository(world: Dictionary = {}) -> Dictionary:
 				var cov: Variant = srow.get("cover_asset")
 				if not (cov is String) or (not str(cov).is_empty() and not _is_valid_cover_asset(str(cov))):
 					errors.append("invalid_scene_cover_asset:" + suid)
+			if srow.has("category"):
+				var scat: Variant = srow.get("category")
+				if not (scat is String) or (not str(scat).is_empty() and not _is_valid_category_name(str(scat))):
+					errors.append("invalid_scene_category:" + suid)
 
 	if not world_floors.is_empty() and claimed_floors.size() != world_floors.size():
 		errors.append("scene_floors_partition_mismatch")
@@ -731,5 +783,12 @@ func _is_valid_cover_asset(asset_ref: String) -> bool:
 func _is_valid_name(name: String) -> bool:
 	var trimmed: String = name.strip_edges()
 	if trimmed.is_empty() or trimmed.length() > MAX_NAME_LENGTH or trimmed != name:
+		return false
+	return not bool(_validation_utils().has_control_chars(name, true))
+
+
+func _is_valid_category_name(name: String) -> bool:
+	var trimmed: String = name.strip_edges()
+	if trimmed.is_empty() or trimmed.length() > MAX_CATEGORY_LENGTH or trimmed != name:
 		return false
 	return not bool(_validation_utils().has_control_chars(name, true))

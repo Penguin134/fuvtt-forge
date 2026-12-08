@@ -252,6 +252,19 @@ func _load_adapter_from_outer_script() -> Script:
 	return _load_sdk_sub_script(ADAPTER_REL_PATH)
 
 
+func dispose_static() -> void:
+	_adapter_script = null
+	_helper_adapter = null
+	_helper_registry = null
+	_sub_script_cache.clear()
+	ImportSession._default_adapter_script = null
+	ImportSession._default_logger_script = null
+	WorldBuilder._default_adapter_script = null
+	WorldBuilder._default_logger_script = null
+	WorldBuilder._default_module_registry_script = null
+	WorldBuilder._default_entity_library_writer_script = null
+
+
 class ImportSession extends RefCounted:
 	static var _default_adapter_script: Script = null
 	static var _default_logger_script: Script = null
@@ -294,6 +307,14 @@ class ImportSession extends RefCounted:
 
 	func get_host() -> RefCounted:
 		return _host
+
+	func dispose() -> void:
+		if _log_bus != null and _log_bus.has_method("attach_import_host"):
+			_log_bus.attach_import_host(null, false)
+		_host = null
+		_log_bus = null
+		_adapter = null
+		_util_scripts.clear()
 
 	func get_logger() -> RefCounted:
 		if _log_bus == null:
@@ -650,6 +671,7 @@ class WorldBuilder extends RefCounted:
 	var _is_ready: bool = false
 	var _setup_result: Dictionary = {}
 	var _preview_active: bool = false
+	var _preview_floor_filter: String = ""
 	var _entity_count: int = 0
 	var _used_sprite_refs: Dictionary = {}
 	var _entity_by_id: Dictionary = {}
@@ -753,6 +775,7 @@ class WorldBuilder extends RefCounted:
 		_active_scene_uid = ""
 		_rebuild_layer_to_floor_index()
 		_preview_active = false
+		_preview_floor_filter = ""
 		_entity_count = 0
 		_used_sprite_refs.clear()
 		_entity_by_id.clear()
@@ -1154,6 +1177,34 @@ class WorldBuilder extends RefCounted:
 			_warn("场景“%s”封面引用非法（仅允许已归档 asset:// 64位十六进制 PNG/JPG/WEBP/BMP），已重置为空。" % scene_uid)
 		return true
 
+	func add_scene_category(category_name: String) -> bool:
+		if not _is_ready or _adapter == null:
+			return false
+		var res: Dictionary = _adapter.add_scene_category(_world, category_name)
+		if not bool(res.get("ok", false)):
+			_warn("新建场景分类失败（%s）：%s" % [category_name, str(res.get("reason", "unknown"))])
+			return false
+		return true
+
+	func set_scene_category(scene_uid: String, category_name: String) -> bool:
+		if not _is_ready or _adapter == null or scene_uid.is_empty():
+			return false
+		var res: Dictionary = _adapter.set_scene_category(_world, scene_uid, category_name)
+		if not bool(res.get("ok", false)):
+			_warn("设置场景分类失败（%s -> %s）：%s" % [scene_uid, category_name, str(res.get("reason", "unknown"))])
+			return false
+		return true
+
+	func get_scene_categories() -> Array[String]:
+		if not _is_ready or _adapter == null:
+			return []
+		return _adapter.get_scene_categories(_world)
+
+	func get_scene_category(scene_uid: String) -> String:
+		if not _is_ready or _adapter == null or scene_uid.is_empty():
+			return ""
+		return str(_adapter.get_scene_category(_world, scene_uid))
+
 	func set_scene_host_view(
 		scene_uid: String,
 		camera_pos_src: Vector2,
@@ -1296,6 +1347,20 @@ class WorldBuilder extends RefCounted:
 			return
 		_preview_active = true
 		_adapter.begin_preview(_session.get_host(), total_items, source_bounds, _source_to_world)
+
+	func set_preview_floor_filter(floor_uid: String) -> void:
+		_preview_floor_filter = floor_uid.strip_edges()
+
+	func get_preview_floor_filter() -> String:
+		return _preview_floor_filter
+
+	func advance_preview(step: int = 1) -> void:
+		if _preview_active and _session != null and _adapter != null and step > 0:
+			_adapter.advance_preview(_session.get_host(), step)
+
+	func sync_preview_total(total_items: int) -> void:
+		if _preview_active and _session != null and _adapter != null and total_items > 0:
+			_adapter.sync_preview_total(_session.get_host(), total_items)
 
 	func finish_geometry_preview() -> bool:
 		if _session == null or _adapter == null:
@@ -1927,7 +1992,15 @@ class WorldBuilder extends RefCounted:
 		if not entity_id.is_empty() and entity_var is Dictionary:
 			_entity_by_id[entity_id] = entity_var
 			if _preview_active and _session != null:
-				_adapter.preview_entity(_session.get_host(), entity_var as Dictionary, "object")
+				var host_sb: RefCounted = _session.get_host()
+				if (
+					not _preview_floor_filter.is_empty()
+					and owner_floor_uid != _preview_floor_filter
+					and _adapter.supports_preview_advance(host_sb)
+				):
+					_adapter.advance_preview(host_sb, 1)
+				else:
+					_adapter.preview_entity(host_sb, entity_var as Dictionary, "object")
 		return entity_id
 
 	func attach_scene_box(
@@ -2008,7 +2081,8 @@ class WorldBuilder extends RefCounted:
 		offset: Vector2 = Vector2.ZERO,
 		color: Color = Color(0.5, 0.55, 0.65, 0.7),
 		line_width: float = 1.0,
-		snap_strength: float = 0.1
+		snap_strength: float = 0.1,
+		grid_shape: String = "square"
 	) -> bool:
 		if not _is_ready or _adapter == null:
 			return false
@@ -2021,7 +2095,8 @@ class WorldBuilder extends RefCounted:
 			offset,
 			color,
 			line_width,
-			snap_strength
+			snap_strength,
+			grid_shape
 		)
 		return set_module_state("grid_alignment", 1, state)
 
@@ -2040,6 +2115,28 @@ class WorldBuilder extends RefCounted:
 			return false
 		return bool(_adapter.can_fit_module_state(_world, module_id, version, state, max_world_bytes))
 
+	func dispose() -> void:
+		for raw_id: Variant in _plugin_sdks.keys():
+			var inst: Variant = _plugin_sdks[raw_id]
+			if inst is RefCounted:
+				var rc := inst as RefCounted
+				if rc.has_method("configure"):
+					rc.configure(null, null, null)
+				if rc.has_method("set_writer"):
+					rc.set_writer(null)
+		_plugin_sdks.clear()
+		_plugin_script_cache.clear()
+		_util_scripts.clear()
+		if _module_registry != null and _module_registry.has_method("configure"):
+			_module_registry.configure(null, null)
+		_module_registry = null
+		_entity_library_writer = null
+		_session = null
+		_log_bus = null
+		_adapter = null
+		_is_ready = false
+		_setup_result = {"ok": false, "reason": "world_builder_disposed"}
+
 	func build_result(source_record_count: int = 0, merged_wall_count: int = 0) -> Dictionary:
 		if not _is_ready or _adapter == null:
 			if not _setup_result.is_empty():
@@ -2047,7 +2144,9 @@ class WorldBuilder extends RefCounted:
 			return {"ok": false, "reason": "world_builder_not_initialized"}
 		var archived_total: int = _session.get_archived_asset_count() if _session != null else 0
 		var asset_total: int = maxi(_used_sprite_refs.size(), archived_total)
-		return _adapter.build_prepare_ok(_world, asset_total, source_record_count, merged_wall_count)
+		var out_res: Dictionary = _adapter.build_prepare_ok(_world, asset_total, source_record_count, merged_wall_count)
+		dispose()
+		return out_res
 
 	func _value_utils() -> Variant:
 		if _util_scripts.has(VALUE_UTILS_REL_PATH):
@@ -2305,6 +2404,10 @@ class WorldBuilder extends RefCounted:
 		if layer_uid.is_empty():
 			return ""
 		var owner_floor_uid: String = _resolve_floor_for_layer(layer_uid)
+		var cand_id: String = (_adapter.DEFAULT_ID_NAMESPACE + ":" + source_id).sha256_text().left(32)
+		if _entity_by_id.has(cand_id) or not _adapter.find_entity_by_id(_world, cand_id).is_empty():
+			_warn("实体“%s”来源编号重复（%s），已拒绝重复写入。" % [label if not label.is_empty() else source_id, source_id])
+			return ""
 		var entity: Dictionary = _adapter.append_entity(
 			_world,
 			owner_floor_uid,
@@ -2333,5 +2436,13 @@ class WorldBuilder extends RefCounted:
 		_entity_count += 1
 		_entity_by_id[entity_id] = entity
 		if _preview_active and _session != null:
-			_adapter.preview_entity(_session.get_host(), entity, preview_kind)
+			var host_ent: RefCounted = _session.get_host()
+			if (
+				not _preview_floor_filter.is_empty()
+				and owner_floor_uid != _preview_floor_filter
+				and _adapter.supports_preview_advance(host_ent)
+			):
+				_adapter.advance_preview(host_ent, 1)
+			else:
+				_adapter.preview_entity(host_ent, entity, preview_kind)
 		return entity_id

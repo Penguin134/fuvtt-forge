@@ -725,6 +725,12 @@ func set_edition(edition: int) -> Dictionary:
 		(next["sheets"] as Dictionary)["opportunity_edition"] = edition
 	elif next.has("cards") or next.has("opportunity_edition") or next.has("exploration") or next.has("rests") or next.has("deliveries") or next.has("commerce"):
 		next["opportunity_edition"] = edition
+	elif not next.is_empty() and bool(validate_encounter(next).get("ok", false)):
+		next = {
+			"combined": 1,
+			"sheets": {"opportunity_edition": edition},
+			"encounter": next,
+		}
 	else:
 		next = default_state(edition)
 	return _configure_dnd_opportunity_impl(next, gate)

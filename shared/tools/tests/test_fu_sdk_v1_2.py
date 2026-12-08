@@ -1180,7 +1180,7 @@ class TestFuSdkV12HeadlessGodot(unittest.TestCase):
         self.assertFalse(r["light_comp0_show_fb"])
         self.assertTrue(r["light_has_simple_light"])
         self.assertTrue(r["grid_ok"])
-        self.assertEqual(r["grid_key_count"], 8)
+        self.assertEqual(r["grid_key_count"], 9)
         self.assertEqual(r["dirty_mod_nan"], 0.0)
         self.assertEqual(r["dirty_mod_inf"], 0.0)
         self.assertTrue(r["fit_small"])

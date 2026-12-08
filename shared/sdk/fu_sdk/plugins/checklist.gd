@@ -35,18 +35,23 @@ const REQUIRED_ROW_KEYS: Array[String] = [
 
 const RULE_EVENTS: Dictionary = {
 	"entity.motion_committed": ["event.cause", "event.player_id", "event.entity_id", "task.player_id", "task.entity_id"],
+	"entity.moved": ["event.entity_id", "event.entity_name", "event.entity_type", "event.mode", "event.is_unit", "event.is_obstacle", "task.entity_id"],
+	"entity.property_changed": ["event.entity_id", "event.entity_name", "event.prop", "event.old", "event.new", "task.entity_id"],
 	"camera.navigated": ["event.kind"],
 	"mode.changed": ["event.old", "event.new"],
 	"selection.changed": ["event.count", "event.entity_id", "event.entity_name", "task.entity_id"],
-	"comp.added": ["event.comp_id", "event.entity_id", "event.entity_name", "task.entity_id"],
+	"comp.added": ["event.comp_id", "event.entity_id", "event.entity_name", "event.is_unit", "event.has_hp", "task.entity_id"],
 	"comp.removed": ["event.comp_id", "event.entity_id", "event.entity_name", "task.entity_id"],
-	"comp.state_changed": ["event.comp_id", "event.entity_id", "event.entity_name", "task.entity_id"],
+	"comp.state_changed": ["event.comp_id", "event.entity_id", "event.entity_name", "event.is_unit", "event.has_hp", "task.entity_id"],
 	"drawing.stroke_committed": ["event.op", "event.coords", "event.tool"],
 	"ui.panel_opened": ["event.panel_id", "event.source", "event.tab_id"],
-	"entity.spawned": ["event.entity_id", "event.entity_name", "event.entity_type", "task.entity_id"],
+	"entity.spawned": ["event.entity_id", "event.entity_name", "event.entity_type", "event.mode", "event.is_unit", "event.is_obstacle", "task.entity_id"],
 	"floor.changed": ["event.floor_uid", "event.floor_name"],
 	"module.toggled": ["event.module_id", "event.enabled"],
-	"portal.teleported": ["event.entity_id", "event.entity_name", "task.entity_id"],
+	"portal.teleported": ["event.entity_id", "event.entity_name", "event.to_floor_name", "event.cross_scene", "task.entity_id"],
+	"scene.switched": ["event.from_scene_uid", "event.to_scene_uid", "event.scene_name", "event.is_entry"],
+	"scene.created": ["event.scene_uid", "event.scene_name", "event.floor_uid"],
+	"entity_box.acted": ["event.box_kind", "event.action", "event.count"],
 }
 
 var _world_builder_ref: WeakRef = null
@@ -226,12 +231,24 @@ func validate_macro(source: String) -> Dictionary:
 				blocks.append(current_block)
 				current_block = {}
 				current_has_complete = false
-			if not clause.begins_with("on ") or not clause.ends_with(":"):
-				return _rule_error(index + 1, "首行应为 on <事件名>:")
-			var event_name: String = clause.substr(3, clause.length() - 4).strip_edges()
+			var req_key: String = ""
+			var event_name: String = ""
+			if clause.begins_with("require ") and clause.ends_with(":"):
+				var body: String = clause.substr(8, clause.length() - 9).strip_edges()
+				var on_pos: int = body.find(" on ")
+				if on_pos <= 0:
+					return _rule_error(index + 1, "多条件首行应为 require <步骤名> on <事件名>:")
+				req_key = body.substr(0, on_pos).strip_edges()
+				if RegEx.create_from_string("^[a-z][a-z0-9_]{0,15}$").search(req_key) == null:
+					return _rule_error(index + 1, "步骤名需为 1～16 位小写字母、数字或下划线：%s" % req_key)
+				event_name = body.substr(on_pos + 4).strip_edges()
+			elif clause.begins_with("on ") and clause.ends_with(":"):
+				event_name = clause.substr(3, clause.length() - 4).strip_edges()
+			else:
+				return _rule_error(index + 1, "首行应为 on <事件名>: 或 require <步骤名> on <事件名>:")
 			if not RULE_EVENTS.has(event_name):
 				return _rule_error(index + 1, "不支持的事件名：%s" % event_name)
-			current_block = {"event": event_name, "steps": []}
+			current_block = {"event": event_name, "require": req_key, "steps": []}
 			continue
 		if current_block.is_empty():
 			return _rule_error(index + 1, "首行应为 on <事件名>:")
@@ -270,10 +287,18 @@ func validate_macro(source: String) -> Dictionary:
 		blocks.append(current_block)
 	if blocks.is_empty():
 		return _rule_error(1, "规则需要一个完整的 task.complete_once() 动作。")
+	var uniq_steps: Dictionary = {}
+	for blk_v: Variant in blocks:
+		if blk_v is Dictionary:
+			var r_name: String = str((blk_v as Dictionary).get("require", ""))
+			if not r_name.is_empty():
+				uniq_steps[r_name] = true
+	if uniq_steps.size() > 6:
+		return _rule_error(1, "单条规则最多支持 6 个独立 require 步骤。")
 	return {"ok": true, "ops": blocks}
 
 
-func validate_row(row_var: Variant, allow_mod_source: bool = true) -> Dictionary:
+func validate_row(row_var: Variant, allow_mod_source: bool = false) -> Dictionary:
 	if not (row_var is Dictionary):
 		return {"ok": false, "reason": "invalid_row_type"}
 	var row: Dictionary = row_var as Dictionary
@@ -379,7 +404,7 @@ func validate_row(row_var: Variant, allow_mod_source: bool = true) -> Dictionary
 	return {"ok": true, "data": clean_row}
 
 
-func validate_state(state_var: Variant, allow_mod_source: bool = true) -> Dictionary:
+func validate_state(state_var: Variant, allow_mod_source: bool = false) -> Dictionary:
 	if not (state_var is Dictionary):
 		return {"ok": false, "reason": "invalid_checklist_state_type"}
 	var state: Dictionary = state_var as Dictionary
@@ -416,7 +441,7 @@ func validate_state(state_var: Variant, allow_mod_source: bool = true) -> Dictio
 	}
 
 
-func configure_checklist(state: Dictionary, allow_mod_source: bool = true) -> Dictionary:
+func configure_checklist(state: Dictionary, allow_mod_source: bool = false) -> Dictionary:
 	var gate: Dictionary = _check_gate("configure_checklist")
 	if not bool(gate.get("ok", true)):
 		return gate
@@ -454,7 +479,7 @@ func set_state(state: Dictionary) -> Dictionary:
 	return configure_checklist(state)
 
 
-func add_row(row_id: String, row: Dictionary, allow_mod_source: bool = true) -> Dictionary:
+func add_row(row_id: String, row: Dictionary, allow_mod_source: bool = false) -> Dictionary:
 	var gate: Dictionary = _check_gate("add_row")
 	if not bool(gate.get("ok", true)):
 		return gate

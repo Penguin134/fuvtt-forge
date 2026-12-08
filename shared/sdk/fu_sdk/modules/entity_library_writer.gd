@@ -270,11 +270,12 @@ func _rollback_library_mutations(
 				rev = _safe_str(r2.get("revision", rev), rev)
 				var cur_recs: Dictionary = r2.get("records", {}) if r2.get("records", null) is Dictionary else {}
 				var cur_b: PackedByteArray = _safe_bytes(cur_recs.get(rec_id, null))
-				var rb2: Dictionary = _parse_json_dict(
-					store.WriteLibraryRecord(global_root, rec_id, cur_b, prev_b, rev)
-				)
-				if bool(rb2.get("ok", false)):
-					rev = _safe_str(rb2.get("revision", rev), rev)
+				if cur_b == written_b:
+					var rb2: Dictionary = _parse_json_dict(
+						store.WriteLibraryRecord(global_root, rec_id, written_b, prev_b, rev)
+					)
+					if bool(rb2.get("ok", false)):
+						rev = _safe_str(rb2.get("revision", rev), rev)
 
 
 func rollback_last_registration() -> void:

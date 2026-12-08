@@ -280,7 +280,11 @@ func _init() -> void:
 		if str(p.MODULE_ID) != mid or str(st_p.MODULE_ID) != mid:
 			discovery_ok = false
 			break
-		if p.is_enabled():
+		if mid == "scene_box":
+			if not p.is_enabled():
+				discovery_ok = false
+				break
+		elif p.is_enabled():
 			discovery_ok = false
 			break
 		var av: Dictionary = p.get_availability()
@@ -299,9 +303,11 @@ func _init() -> void:
 	b_r2.get_logger().set_emit_to_engine(false)
 
 	var tok_r2: String = b_r2.add_token("tok_r2", "Guard", Vector2(150, 150), Vector2(100, 100), "")
-	# Disabled under preserve: emits warning & auto-parks component
+	# Disabled under preserve: emits warning & auto-parks optional component (while core scene_box stays active)
 	var flip_pres: Dictionary = b_r2.image_flip().set_flip(tok_r2, true, false)
 	var flip_comp_pres: Dictionary = _find_comp(b_r2.get_entity(tok_r2), "comp_image_flip.gd")
+	var fog_pres: Dictionary = b_r2.simple_fog().attach_vision(tok_r2, 320.0, 360.0)
+	var fog_comp_pres: Dictionary = _find_comp(b_r2.get_entity(tok_r2), "comp_simple_vision.gd")
 	var sb_dis_entry: String = b_r2.scene_box().configure_entry_scene("DisabledMain", "1F")
 	var sb_dis_box_id: String = b_r2.scene_box().add_scene_box("sb_dis", "DisabledBox", Vector2(300, 300), sb_dis_entry)
 	var sb_dis_comp: Dictionary = _find_comp(b_r2.get_entity(sb_dis_box_id), "comp_scene_box.gd")
@@ -309,13 +315,13 @@ func _init() -> void:
 	var warn_count_pres: int = b_r2.get_logger().get_warnings().size()
 	var host_warn_pres: int = h_r2.warnings.size()
 
-	# Disabled under skip: emits warning & skips write
+	# Disabled under skip: emits warning & skips optional write (while core scene_box cannot be skipped)
 	b_r2.set_disabled_module_policy("skip")
 	var grid_skip: Dictionary = b_r2.grid_alignment().configure_grid(64.0, true, Vector2.ZERO, Color.WHITE, 2.0, 0.5)
 	var has_grid_after_skip: bool = not b_r2.get_module_state("grid_alignment").is_empty()
 	var speed_skip: Dictionary = b_r2.drag_movement().set_entity_speed(tok_r2, 96.0)
 	var speed_comp_after_skip: Dictionary = _find_comp(b_r2.get_entity(tok_r2), "comp_drag_speed.gd")
-	var sb_skip_id: String = b_r2.scene_box().add_scene_box("sb_skip", "SkippedBox", Vector2(400, 400), sb_dis_entry)
+	var sb_skip_id: String = b_r2.scene_box().add_scene_box("sb_skip", "CoreBox", Vector2(400, 400), sb_dis_entry)
 
 	# Portal enabled without areas -> missing_requires warning
 	b_r2.set_disabled_module_policy("preserve")
@@ -333,9 +339,12 @@ func _init() -> void:
 		and not bool(flip_pres.get("manual", true))
 		and bool(flip_comp_pres.get("parked", false))
 		and not flip_comp_pres.has("manual")
+		and bool(fog_pres.get("ok", false))
+		and bool(fog_pres.get("parked", false))
+		and bool(fog_comp_pres.get("parked", false))
 		and not sb_dis_entry.is_empty()
 		and not sb_dis_box_id.is_empty()
-		and bool(sb_dis_comp.get("parked", false))
+		and not bool(sb_dis_comp.get("parked", false))
 		and not sb_dis_comp.has("manual")
 		and not sb_dis_manual_bad
 		and warn_count_pres >= 3
@@ -349,7 +358,7 @@ func _init() -> void:
 		and not bool(speed_skip.get("ok", true))
 		and bool(speed_skip.get("skipped", false))
 		and speed_comp_after_skip.is_empty()
-		and sb_skip_id.is_empty()
+		and not sb_skip_id.is_empty()
 	)
 	results["portal_missing_areas_warn_ok"] = (
 		bool(portal_no_areas.get("ok", false))
@@ -650,24 +659,6 @@ func _init() -> void:
 		and not bool(en_skip_res.get("ok", true))
 		and bool(en_skip_res.get("skipped", false))
 	)
-
-	# ------------------------------------------------------------------
-	# 4. var_to_bytes / bytes_to_var lossless roundtrip
-	# ------------------------------------------------------------------
-	var built_world: Dictionary = b.build_result()
-	var world_bytes: PackedByteArray = var_to_bytes(built_world["world"])
-	var decoded_world: Variant = bytes_to_var(world_bytes)
-	var rt_ok: bool = (
-		bool(built_world.get("ok", false))
-		and world_bytes.size() > 0
-		and decoded_world is Dictionary
-		and (decoded_world as Dictionary).get("modules", {}).get("entries", {}).has("scene_box")
-		and (decoded_world as Dictionary).get("modules", {}).get("entries", {}).has("grid_alignment")
-		and (decoded_world as Dictionary).get("modules", {}).get("entries", {}).has("simple_fog")
-		and (decoded_world as Dictionary).get("modules", {}).get("entries", {}).has("drag_movement")
-		and (decoded_world as Dictionary).get("modules", {}).get("entries", {}).has("drawing")
-	)
-	results["roundtrip_ok"] = rt_ok
 
 	# ------------------------------------------------------------------
 	# 5. Iteration 2 Challenger Regression Assertions (7 findings)
@@ -1049,6 +1040,24 @@ func _init() -> void:
 		and _find_comp(box_after_sf, "comp_simple_vision.gd").is_empty()
 		and _find_comp(box_after_sf, "comp_simple_light.gd").is_empty()
 	)
+
+	# ------------------------------------------------------------------
+	# 4. var_to_bytes / bytes_to_var lossless roundtrip (disposes b)
+	# ------------------------------------------------------------------
+	var built_world: Dictionary = b.build_result()
+	var world_bytes: PackedByteArray = var_to_bytes(built_world["world"])
+	var decoded_world: Variant = bytes_to_var(world_bytes)
+	var rt_ok: bool = (
+		bool(built_world.get("ok", false))
+		and world_bytes.size() > 0
+		and decoded_world is Dictionary
+		and (decoded_world as Dictionary).get("modules", {}).get("entries", {}).has("scene_box")
+		and (decoded_world as Dictionary).get("modules", {}).get("entries", {}).has("grid_alignment")
+		and (decoded_world as Dictionary).get("modules", {}).get("entries", {}).has("simple_fog")
+		and (decoded_world as Dictionary).get("modules", {}).get("entries", {}).has("drag_movement")
+		and (decoded_world as Dictionary).get("modules", {}).get("entries", {}).has("drawing")
+	)
+	results["roundtrip_ok"] = rt_ok
 
 	# 5.10 Tier 5 Adversarial Regressions: BUG-01, BUG-07, drawing.set_entity_ink
 	var sdk_t5 = sdk_scr.new()
