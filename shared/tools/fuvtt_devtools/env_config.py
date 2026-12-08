@@ -14,12 +14,14 @@ DEFAULT_FUS_SOURCE_REF = "origin/codex/v065-unified-20261125"
 
 REDACTED_INSTALL_PLACEHOLDER = "<FUVTT_INSTALL_DIR>"
 REDACTED_FUS_REPO_PLACEHOLDER = "<FUS_REPO_DIR>"
+REDACTED_FUS_DEV_PLACEHOLDER = "<FUS_DEV_DIR>"
 REDACTED_GODOT_BIN_PLACEHOLDER = "<GODOT_BIN>"
 
 _KNOWN_ENV_KEYS = (
     "FUVTT_INSTALL_DIR",
     "FUVTT_MODS_SUBDIR",
     "FUS_REPO_DIR",
+    "FUS_DEV_DIR",
     "FUS_SOURCE_REF",
     "GODOT_BIN",
     "BUILD_DIR",
@@ -155,9 +157,10 @@ def redact_path(
     placeholder: str = REDACTED_INSTALL_PLACEHOLDER,
     *,
     fus_repo_dir: Path | str | None = None,
+    fus_dev_dir: Path | str | None = None,
     godot_bin: Path | str | None = None,
 ) -> str:
-    """Replace local external paths (`FUVTT_INSTALL_DIR`, `FUS_REPO_DIR`, `GODOT_BIN`) with placeholders."""
+    """Replace local external paths (`FUVTT_INSTALL_DIR`, `FUS_REPO_DIR`, `FUS_DEV_DIR`, `GODOT_BIN`) with placeholders."""
     rendered = str(text)
     replacements: list[tuple[str, str]] = []
 
@@ -168,6 +171,10 @@ def redact_path(
     if fus_repo_dir is not None and str(fus_repo_dir).strip():
         for variant in _collect_path_variants(fus_repo_dir):
             replacements.append((variant, REDACTED_FUS_REPO_PLACEHOLDER))
+
+    if fus_dev_dir is not None and str(fus_dev_dir).strip():
+        for variant in _collect_path_variants(fus_dev_dir):
+            replacements.append((variant, REDACTED_FUS_DEV_PLACEHOLDER))
 
     if godot_bin is not None and str(godot_bin).strip():
         godot_path = Path(str(godot_bin).strip())
@@ -197,6 +204,7 @@ class WorkspaceConfig:
     fuvtt_install_dir: Path | None = None
     fuvtt_mods_subdir: str | None = None
     fus_repo_dir: Path | None = None
+    fus_dev_dir: Path | None = None
     fus_source_ref: str = DEFAULT_FUS_SOURCE_REF
     godot_bin: Path | None = None
     raw_env: Mapping[str, str] = field(default_factory=dict, repr=False)
@@ -210,11 +218,12 @@ class WorkspaceConfig:
         return self.workspace_root / "shared" / "sdk" / "fu_runtime"
 
     def redact_path(self, text: str | Path) -> str:
-        """Redact FUVTT_INSTALL_DIR, FUS_REPO_DIR, and GODOT_BIN from log or status text."""
+        """Redact FUVTT_INSTALL_DIR, FUS_REPO_DIR, FUS_DEV_DIR, and GODOT_BIN from log or status text."""
         return redact_path(
             text,
             self.fuvtt_install_dir,
             fus_repo_dir=self.fus_repo_dir,
+            fus_dev_dir=self.fus_dev_dir,
             godot_bin=self.godot_bin,
         )
 
@@ -288,6 +297,16 @@ class WorkspaceConfig:
             )
         return self.fus_repo_dir.resolve()
 
+    def resolve_fus_dev_dir(self, override_dev: Path | str | None = None) -> Path:
+        """Resolve writable FUS development Git repository root (`ansur-dev`)."""
+        if override_dev is not None and str(override_dev).strip():
+            return Path(override_dev).expanduser().resolve()
+        if self.fus_dev_dir is None:
+            raise ConfigError(
+                "未配置 FUS_DEV_DIR。请在 .env.local 中配置可写 FUS 开发源码仓路径，或通过 --fus-dev 指定。"
+            )
+        return self.fus_dev_dir.resolve()
+
     def resolve_godot_bin(self, override_bin: Path | str | None = None) -> Path:
         """Resolve Godot console executable path for headless verification (`verify-host`)."""
         if override_bin is not None and str(override_bin).strip():
@@ -341,6 +360,7 @@ def load_config(
 
     install_dir = _parse_optional_path(merged.get("FUVTT_INSTALL_DIR"))
     fus_repo_dir = _parse_optional_path(merged.get("FUS_REPO_DIR"))
+    fus_dev_dir = _parse_optional_path(merged.get("FUS_DEV_DIR"))
     godot_bin = _parse_optional_path(merged.get("GODOT_BIN"))
 
     mods_subdir_raw = merged.get("FUVTT_MODS_SUBDIR", "").strip()
@@ -358,6 +378,7 @@ def load_config(
         fuvtt_install_dir=install_dir,
         fuvtt_mods_subdir=mods_subdir,
         fus_repo_dir=fus_repo_dir,
+        fus_dev_dir=fus_dev_dir,
         fus_source_ref=fus_source_ref,
         godot_bin=godot_bin,
         raw_env=merged,
