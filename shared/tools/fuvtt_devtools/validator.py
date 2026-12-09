@@ -94,6 +94,7 @@ CANONICAL_RUNTIME_FU_SDK_SCRIPTS: tuple[str, ...] = (
 
 TEXT_CHECK_EXTENSIONS = frozenset({".json", ".gd", ".md", ".cfg", ".tscn", ".tres"})
 NON_RUNTIME_FILENAMES = frozenset({"AGENTS.md", "README.md", ".gitkeep"})
+NON_RUNTIME_TOP_DIRS = frozenset({"docs", "tests"})
 UTF8_BOM = b"\xef\xbb\xbf"
 UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 
@@ -133,6 +134,8 @@ def is_runtime_file(rel_path: Path) -> bool:
     """Return True if a file inside `mods/<mod-name>/` is packaged into the runtime archive."""
     parts = rel_path.parts
     if not parts:
+        return False
+    if parts[0] in NON_RUNTIME_TOP_DIRS:
         return False
     for part in parts:
         if part == "__pycache__" or part.startswith("."):

@@ -570,6 +570,13 @@ class PackagerTests(BaseDevtoolsTestCase):
         res = scaffold_mod("uvtt-importer", config=self.cfg, import_extensions=["uvtt"])
         helper_gd = res.target_dir / "src" / "parser.gd"
         helper_gd.write_bytes(b"extends RefCounted\n")
+        # Non-runtime top-level docs/ and tests/ must be excluded from packaged archives
+        (res.target_dir / "docs" / "plans").mkdir(parents=True, exist_ok=True)
+        (res.target_dir / "docs" / "architecture.md").write_text("# Arch\n", encoding="utf-8")
+        (res.target_dir / "docs" / "plans" / "blueprint.md").write_text("# Plan\n", encoding="utf-8")
+        (res.target_dir / "tests").mkdir(parents=True, exist_ok=True)
+        (res.target_dir / "tests" / "test_mod.py").write_text("assert True\n", encoding="utf-8")
+        (res.target_dir / "tests" / "probe.gd").write_text("class_name TestOnlyProbe\nextends SceneTree\n", encoding="utf-8")
 
         art1 = build_mod("uvtt-importer", config=self.cfg)
         bytes1 = art1.zip_path.read_bytes()
@@ -603,6 +610,8 @@ class PackagerTests(BaseDevtoolsTestCase):
             self.assertIn("lib/fu_sdk/v1.gd", names)
             self.assertNotIn("AGENTS.md", names)
             self.assertNotIn("src/.gitkeep", names)
+            self.assertFalse(any(n.startswith("docs/") for n in names))
+            self.assertFalse(any(n.startswith("tests/") for n in names))
 
         art3 = build_mod("uvtt-importer", config=self.cfg, bump_dev=True)
         self.assertEqual(art3.version, "0.1.1")
@@ -650,7 +659,10 @@ class PackagerTests(BaseDevtoolsTestCase):
             godot_bin=self.cfg.godot_bin,
         )
 
-        for mod_name in ("_template", "sdk-log-console", "fvtt-world-importer"):
+        candidate_mods = ["_template", "sdk-log-console"]
+        if (WORKSPACE_ROOT / "mods" / "fvtt-world-importer" / "plugin.json").is_file():
+            candidate_mods.append("fvtt-world-importer")
+        for mod_name in candidate_mods:
             art = build_mod(mod_name, config=iso_cfg)
             self.assertTrue(art.sdk_bundled, msg=f"{mod_name} expected sdk_bundled=True")
             self.assertGreaterEqual(len(art.files), 37)
